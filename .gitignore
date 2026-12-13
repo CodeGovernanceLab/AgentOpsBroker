@@ -1,3 +1,5 @@
 .wrangler/
 .DS_Store
 policy/policy.json
+__pycache__/
+*.pyc
