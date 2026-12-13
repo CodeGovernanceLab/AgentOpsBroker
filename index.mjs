@@ -1,0 +1,221 @@
+const enc = new TextEncoder()
+const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+const json64 = obj => b64(enc.encode(JSON.stringify(obj)))
+const reply = (status, body = {}) => Response.json(body, {status, headers:{'Cache-Control':'no-store'}})
+async function github(path, auth, payload) {
+  const r = await fetch('https://api.github.com/'+path, {
+    redirect:'manual', method:payload ? 'POST':'GET',
+    headers:{'User-Agent':'agentops-builder','Authorization':'Bearer '+auth,'Accept':'application/vnd.github+json','Content-Type':'application/json'},
+    body:payload ? JSON.stringify(payload) : undefined
+  })
+  if (!r.ok) throw Error('github-'+r.status)
+  return r.json()
+}
+async function jwt(env) {
+  const key = await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(env.SIGNING_KEY),c=>c.charCodeAt(0)),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign'])
+  const now=Math.floor(Date.now()/1000)
+  const msg=json64({alg:'RS256',typ:'JWT'})+'.'+json64({iss:env.APP_ID,iat:now-60,exp:now+240})
+  return msg+'.'+b64(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,enc.encode(msg)))
+}
+function validTopic(ref) {
+ return typeof ref==='string' && ref.length<=200 &&
+  /^(feat|fix|docs|chore|refactor|test|ci|build|perf|style|revert|release|hotfix)\/[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(ref) &&
+  !ref.includes('..') && ref.split('/').every(s=>s && !s.startsWith('.') && !s.endsWith('.lock') && !s.endsWith('.'))
+}
+async function revoke(token){
+ const r=await fetch('https://api.github.com/installation/token',{
+  method:'DELETE',redirect:'manual',headers:{'User-Agent':'agentops-builder',Authorization:'Bearer '+token}
+ })
+ if(r.status!==204)throw Error('revocation')
+}
+async function receive(repo,token,cmd){
+ const url='https://github.com/'+repo+'.git/'
+ const headers={'User-Agent':'git/2.47.0',Authorization:'Basic '+btoa('x-access-token:'+token)}
+ const ad=await fetch(url+'info/refs?service=git-receive-pack',{headers,redirect:'manual'})
+ if(!ad.ok || !ad.headers.get('Content-Type')?.includes('application/x-git-receive-pack-advertisement'))throw Error('discovery')
+ const refs=await ad.text()
+ if(!refs.includes('report-status'))throw Error('protocol')
+ if(!cmd)return
+ const ref='refs/heads/'+cmd.branch
+ const previous=refs.split('\n').map(line=>line.slice(4).split('\0')[0].split(' ')).find(pair=>pair[1]===ref)
+ if((previous?.[0] || '0'.repeat(40))!==cmd.old)throw Error('ref changed')
+ // Construct one command server-side. Never pass through Git commands from the client.
+ const line=cmd.old+' '+cmd.head+' '+ref+'\0report-status\n'
+ const prefix=(line.length+4).toString(16).padStart(4,'0')+line+'0000'
+ const r=await fetch(url+'git-receive-pack',{method:'POST',redirect:'manual',
+  headers:{...headers,'Content-Type':'application/x-git-receive-pack-request',Accept:'application/x-git-receive-pack-result'},
+  body:new Blob([prefix,cmd.pack])})
+ if(!r.ok)throw Error('git')
+ const report=await r.text()
+ if(!report.includes('unpack ok\n') || !report.includes('ok '+ref+'\n'))throw Error('rejected')
+}
+async function relayRequest(req,meta,scope) {
+ if(scope==='pr'){
+  const {head,title,body,draft,base}=await req.json()
+  if(!validTopic(head) || head===meta.default_branch || (base && base!==meta.default_branch) ||
+     typeof title!=='string' || !title.trim() || typeof body!=='string' || typeof draft!=='boolean')return
+  return {head,title,body,draft,base:meta.default_branch}
+ }
+ const branch=req.headers.get('X-Topic'),head=req.headers.get('X-Head'),old=req.headers.get('X-Old')
+ if(!validTopic(branch) || branch===meta.default_branch || !/^[a-f0-9]{40}$/.test(head) ||
+    /^0+$/.test(head) || !/^[a-f0-9]{40}$/.test(old) || !(Number(req.headers.get('Content-Length'))<=24*1024*1024))return
+ const pack=new Uint8Array(await req.arrayBuffer())
+ if(pack.length<32 || pack.length>24*1024*1024 || String.fromCharCode(...pack.subarray(0,4))!=='PACK')return
+ return {branch,head,old,pack}
+}
+export default {
+ async fetch(req,env) {
+  let stage="request", label="unknown", target="unlisted", operation="read"
+  function result(status, body={}, detail) {
+   if (label !== 'unknown') console.log(JSON.stringify({device:label,repository:target,operation,status,stage,...(detail ? {detail} : {})}))
+   return reply(status,body)
+  }
+  try {
+   const url=new URL(req.url)
+   if(url.protocol!=='https:' || req.method!=='POST' || url.pathname!=='/v1/token' || url.search) return reply(404)
+   const auth=req.headers.get('Authorization')||''
+   if(!/^Bearer [a-f0-9]{64}$/.test(auth) || !env.POLICY) return reply(401)
+   const id=b64(await crypto.subtle.digest('SHA-256',enc.encode(auth.slice(7))))
+   const policy=JSON.parse(env.POLICY)
+   if(!Object.hasOwn(policy.devices,id)) return reply(401)
+   const device=policy.devices[id]
+   if (!device.label || !(Date.now()/1000 < device.expires)) return reply(401)
+   label=device.label
+   if(!(await env.LIMIT.limit({key:label})).success) return result(429)
+   const repo=req.headers.get('X-Repository')||''
+   if(!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) return result(403)
+   const [owner,name]=repo.split('/')
+   const role=policy.roles?.[device.role]
+   if(!role) return result(403)
+   const ownerRead=role.readOwners.includes(owner)
+   const listed=role.read.includes(repo)
+   if(!listed && !ownerRead) return result(403)
+   target=repo
+   const action=req.headers.get('X-Operation') || 'read'
+   const scope=({'relay-approved':'push','relay-approved-check':'push','relay-push':'push','relay-pr':'pr','workflow-check':'workflow-push','push-check':'push','pr-check':'pr'})[action] || action
+   const workflow=scope==='workflow-push'
+   if(!['read','diagnose','push','pr','workflow-push'].includes(scope)) return result(403)
+   operation=action
+   if(action==='diagnose' && !ownerRead && !role.diagnose.includes(repo)) return result(403)
+   const relay=role.relay?.includes(repo)
+   const ids=JSON.parse(env.REPO_IDS)
+   const repoId=ids[repo]
+   // New repositories in a trusted account can still be read. Existing
+   // developer grants, including both relay-only repositories, must be pinned.
+   const registered=relay || Object.hasOwn(role.write || {},repo) || role.workflows.includes(repo)
+   if((registered || repoId!==undefined) && !(Number.isSafeInteger(repoId) && repoId>0))return result(403)
+   const once=action==='relay-approved' || action==='relay-approved-check'
+   const permit=once && env.APPROVED_PUSH ? JSON.parse(env.APPROVED_PUSH) : null
+   if(once && (!permit || permit.repo!==repo || permit.id!==repoId || permit.device!==label ||
+      !device.workflowBuilder || relay || !Number.isSafeInteger(permit.expires) || Date.now()>=permit.expires*1000))return result(403)
+   const delegated=action==='relay-push' || action==='relay-pr'
+   if(delegated && !relay) return result(403)
+   if(relay && (action==='push' || action==='pr' || workflow)) return result(403)
+   const required=role.write?.[repo]?.map(i=>role.checkNames[i])
+   if((workflow || scope==='push' || scope==='pr') && !relay && !required?.length) return result(403)
+   const branch=req.headers.get('X-Workflow-Branch') || ''
+   const head=req.headers.get('X-Workflow-Head') || ''
+   const window=device.workflowPush?.[repo]
+   const shared=workflow && device.workflowBuilder===true && role.workflows.includes(repo)
+   if(workflow && !shared && (!window || !(Date.now()/1000 < window.expires) || window.branch!==branch || window.head!==head)) return result(403)
+   if(workflow && (action==='workflow-push' || !shared || branch || head) &&
+      (!/^[a-f0-9]{40}$/.test(head) || !/^(feat|fix|docs|chore|refactor|test|ci)\/[A-Za-z0-9._/-]+$/.test(branch))) return result(403)
+   stage="sign"
+   const app=await jwt(env)
+   stage="installation"
+   const installation=await github('repos/'+repo+'/installation',app)
+   if(installation.account.login!==owner || String(installation.app_id)!==env.APP_ID) return reply(403)
+   async function issue(scope) {
+    const permissions=scope==='diagnose' ? {contents:'read',pull_requests:'read',actions:'read',checks:'read',statuses:'read'} :
+      scope==='read' ? {contents:'read',pull_requests:'read'} :
+      scope==='workflow-push' ? {contents:'write',workflows:'write'} :
+      scope==='push' ? {contents:'write',pull_requests:'read'} : {contents:'read',pull_requests:'write'}
+    const t=await github('app/installations/'+installation.id+'/access_tokens',app,{
+      ...(repoId ? {repository_ids:[repoId]} : {repositories:[name]}),permissions
+    })
+    if(t.repositories?.length!==1 || t.repositories[0].full_name!==repo || !t.token) throw Error('scope')
+    const actual=t.repositories[0].id
+    if(repoId ? actual!==repoId : Object.values(ids).includes(actual)){
+     await revoke(t.token)
+     throw Error('repository identity mismatch')
+    }
+    for(const [k,v] of Object.entries(t.permissions)) {
+      if((k==='metadata'?'read':permissions[k])!==v) throw Error('permissions')
+    }
+    if(Object.keys(permissions).some(k=>t.permissions[k]!==permissions[k])) throw Error('permissions')
+    return t
+   }
+   stage=action==='diagnose' ? 'diagnose' : 'read'
+   const read=await issue(stage)
+   if(action===stage) return result(200,{token:read.token,scope:action,permissions:read.permissions})
+   stage='protection'
+   const base='repos/'+repo
+   const meta=await github(base,read.token)
+   if((workflow && branch===meta.default_branch) || meta.archived || meta.disabled || meta.full_name!==repo || !repoId || meta.id!==repoId) return result(403)
+   if(relay){
+    if(!meta.private || !['push','pr'].includes(scope))return result(403)
+    const cmd=delegated ? await relayRequest(req,meta,scope) : null
+    if(delegated && !cmd)return result(403)
+    stage='issue'
+    const grant=await issue(scope)
+    let number
+    try{
+     if(scope==='push'){
+      stage='receive'
+      await receive(repo,grant.token,cmd)
+     }else if(delegated){
+      stage='create'
+      const pr=await github(base+'/pulls',grant.token,cmd)
+      if(!Number.isInteger(pr.number))throw Error('pr')
+      number=pr.number
+     }
+    }finally{
+     await revoke(grant.token)
+    }
+    return result(200,{scope:action,relay:true,revoked:true,number,permissions:grant.permissions})
+   }
+   const rules=await github(base+'/rules/branches/'+encodeURIComponent(meta.default_branch),read.token)
+   const types=new Set(rules.map(r=>r.type))
+   if(!['update','pull_request','required_status_checks','non_fast_forward','deletion'].every(t=>types.has(t))) return result(403)
+   const checks=rules.filter(r=>r.type==='required_status_checks').flatMap(r=>r.parameters?.required_status_checks||[]).map(c=>c.context)
+   if(!required.every(c=>checks.includes(c))) return result(403)
+   if(once){
+    stage='approval'
+    const cmd=await relayRequest(req,meta,'push')
+    if(!cmd || !meta.private || permit.base!==meta.default_branch || cmd.branch!==permit.branch ||
+       cmd.head!==permit.head || cmd.old!=='0'.repeat(40))return result(403)
+    const parent=await github(base+'/commits/'+encodeURIComponent(meta.default_branch),read.token)
+    if(!/^[0-9a-f]{40}$/.test(permit.parent) || parent.sha!==permit.parent || Date.now()>=permit.expires*1000)return result(403)
+    stage='workflow-grant'
+    const grant=await issue('workflow-push')
+    try{
+     if(Date.now()>=permit.expires*1000)return result(403)
+     stage='receive'
+     if(action==='relay-approved')await receive(repo,grant.token,cmd)
+    } finally {
+     await revoke(grant.token)
+    }
+    return result(200,{scope:action,revoked:true,head:cmd.head})
+   }
+   if(shared){
+    stage='workflow-policy'
+    const file=await github(base+'/contents/.github/governance/policy.json?ref='+encodeURIComponent(meta.default_branch),read.token)
+    const p=JSON.parse(atob(file.content))
+    if(p.mode!=='enforce' || p.require_owner_approval_on_r2!==true ||
+       !Array.isArray(p.owner_approval_paths) || !p.owner_approval_paths.includes('.github/workflows/')) return result(403)
+   }
+   stage='issue'
+   if(workflow && !shared && !(Date.now()/1000 < window.expires)) return result(403)
+   const grant=await issue(scope)
+   if(action!==scope){
+    stage='revoke'
+    await revoke(grant.token)
+    return result(200,{scope:action,permissions:grant.permissions,until:workflow && !shared ? window.expires : undefined,revoked:true})
+   }
+   return result(200,{token:grant.token,scope:action,permissions:grant.permissions})
+  } catch (e) {
+   const detail = typeof e?.message === 'string' && /^(github-\d{3}|scope|permissions|revocation|discovery|protocol|ref changed|git|rejected|pr|repository identity mismatch)$/.test(e.message) ? e.message : undefined
+   return result(502,{stage},detail)
+  }
+ }
+}

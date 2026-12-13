@@ -1,0 +1,23 @@
+{
+  "devices": {
+    "<sha256-b64url-of-64-hex-device-token>": {
+      "label": "workstation-1",
+      "expires": 1800000000,
+      "role": "developer",
+      "workflowBuilder": false
+    }
+  },
+  "roles": {
+    "developer": {
+      "readOwners": ["example-org"],
+      "read": [],
+      "diagnose": [],
+      "write": {
+        "example-org/example-repo": [0]
+      },
+      "workflows": [],
+      "relay": ["example-org/private-records"],
+      "checkNames": ["CI"]
+    }
+  }
+}

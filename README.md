@@ -1,0 +1,31 @@
+# AgentOpsBroker
+
+Credential-free GitHub App token broker (Cloudflare Worker + workstation CLI) for
+[CodeGovernanceLab/AgentOps](https://github.com/CodeGovernanceLab/AgentOps).
+
+Development hosts never hold the Builder GitHub App private key. Each host holds
+only a revocable device token (or connects through a local Unix proxy socket) and
+requests short-lived, single-repository, minimum-permission installation tokens
+from the broker Worker.
+
+## Components
+
+- `index.mjs` — Cloudflare Worker validating device tokens, repository rulesets,
+  and per-repository scopes before minting short-lived GitHub App tokens.
+- `client` — workstation helper installed as `~/.local/bin/agentops-builder`.
+  Reads optional relay-only repositories from `AGENTOPS_BROKER_RELAY_REPOS` or
+  `~/.config/agentops/broker/relay-repos` (one `owner/repo` per line).
+- `policy/policy.example.json` — schema example for the Worker `POLICY` secret.
+  Real device and repository policies stay in a private repository and are
+  uploaded only via `wrangler secret put POLICY`.
+- `tests.mjs`, `test-*.mjs` — offline unit tests.
+
+## Local checks
+
+```sh
+node tests.mjs
+```
+
+## License
+
+MIT License. See [LICENSE](LICENSE).
