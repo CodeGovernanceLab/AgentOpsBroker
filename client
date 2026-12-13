@@ -138,9 +138,17 @@ def relay_pr_close(name,argv):
  p.add_argument('-c','--comment',default='')
  p.add_argument('-d','--delete-branch',action='store_true')
  a=p.parse_args(argv[2:])
- m=re.search(r'(?:^|/)(\d+)$',a.target.strip())
- if not m:stop('specify pull request number to close')
- num=int(m.group(1))
+ if a.delete_branch:stop('--delete-branch is not supported by broker relay')
+ raw=a.target.strip()
+ m_num=re.fullmatch(r'(\d+)',raw)
+ m_url=re.fullmatch(r'https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)/?',raw)
+ if m_num:
+  num=int(m_num.group(1))
+ elif m_url:
+  if m_url.group(1).lower()!=name.lower():stop('pull request URL repository mismatch')
+  num=int(m_url.group(2))
+ else:
+  stop('specify pull request number or full github.com pull request URL')
  data={'number':num}
  if a.comment:data['comment']=a.comment
  res=mint(name,'relay-pr-close',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
