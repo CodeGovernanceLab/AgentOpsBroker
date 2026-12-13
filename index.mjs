@@ -2,9 +2,9 @@ const enc = new TextEncoder()
 const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
 const json64 = obj => b64(enc.encode(JSON.stringify(obj)))
 const reply = (status, body = {}) => Response.json(body, {status, headers:{'Cache-Control':'no-store'}})
-async function github(path, auth, payload) {
+async function github(path, auth, payload, method) {
   const r = await fetch('https://api.github.com/'+path, {
-    redirect:'manual', method:payload ? 'POST':'GET',
+    redirect:'manual', method:method || (payload ? 'POST':'GET'),
     headers:{'User-Agent':'agentops-builder','Authorization':'Bearer '+auth,'Accept':'application/vnd.github+json','Content-Type':'application/json'},
     body:payload ? JSON.stringify(payload) : undefined
   })
@@ -49,6 +49,15 @@ async function receive(repo,token,cmd){
  const report=await r.text()
  if(!report.includes('unpack ok\n') || !report.includes('ok '+ref+'\n'))throw Error('rejected')
 }
+async function closeRequest(req) {
+ let parsed
+ try{ parsed=await req.json() }catch{ return }
+ const {number,comment}=parsed || {}
+ if(!Number.isSafeInteger(number) || number<1) return
+ const body=comment===undefined || comment===null ? '' : comment
+ if(typeof body!=='string' || body.trim().length>2000) return
+ return {number,comment:body.trim()}
+}
 async function relayRequest(req,meta,scope) {
  if(scope==='pr'){
   const {head,title,body,draft,base}=await req.json()
@@ -92,7 +101,7 @@ export default {
    if(!listed && !ownerRead) return result(403)
    target=repo
    const action=req.headers.get('X-Operation') || 'read'
-   const scope=({'relay-approved':'push','relay-approved-check':'push','relay-push':'push','relay-pr':'pr','workflow-check':'workflow-push','push-check':'push','pr-check':'pr'})[action] || action
+   const scope=({'relay-approved':'push','relay-approved-check':'push','relay-push':'push','relay-pr':'pr','relay-pr-close':'pr','workflow-check':'workflow-push','push-check':'push','pr-check':'pr'})[action] || action
    const workflow=scope==='workflow-push'
    if(!['read','diagnose','push','pr','workflow-push'].includes(scope)) return result(403)
    operation=action
@@ -108,6 +117,7 @@ export default {
    const permit=once && env.APPROVED_PUSH ? JSON.parse(env.APPROVED_PUSH) : null
    if(once && (!permit || permit.repo!==repo || permit.id!==repoId || permit.device!==label ||
       !device.workflowBuilder || relay || !Number.isSafeInteger(permit.expires) || Date.now()>=permit.expires*1000))return result(403)
+   const closePr=action==='relay-pr-close'
    const delegated=action==='relay-push' || action==='relay-pr'
    if(delegated && !relay) return result(403)
    if(relay && (action==='push' || action==='pr' || workflow)) return result(403)
@@ -152,6 +162,30 @@ export default {
    const base='repos/'+repo
    const meta=await github(base,read.token)
    if((workflow && branch===meta.default_branch) || meta.archived || meta.disabled || meta.full_name!==repo || !repoId || meta.id!==repoId) return result(403)
+   if(closePr){
+    if(relay && !meta.private) return result(403)
+    const cmd=await closeRequest(req)
+    if(!cmd) return result(403)
+    stage='verify-pr'
+    const appMeta=await github('app',app)
+    const expectedAuthor=typeof appMeta?.slug==='string' && appMeta.slug ? (appMeta.slug+'[bot]').toLowerCase() : ''
+    if(!expectedAuthor) return result(403)
+    const pr=await github(base+'/pulls/'+cmd.number,read.token)
+    if(pr.state!=='open' || pr.user?.type!=='Bot' || String(pr.user?.login||'').toLowerCase()!==expectedAuthor) return result(403)
+    stage='issue'
+    const grant=await issue('pr')
+    try{
+     if(cmd.comment){
+      stage='comment'
+      await github(base+'/pulls/'+cmd.number+'/reviews',grant.token,{body:cmd.comment,event:'COMMENT'},'POST')
+     }
+     stage='close'
+     await github(base+'/pulls/'+cmd.number,grant.token,{state:'closed'},'PATCH')
+    }finally{
+     await revoke(grant.token)
+    }
+    return result(200,{scope:action,relay:true,revoked:true,number:cmd.number,closed:true,commented:Boolean(cmd.comment),permissions:grant.permissions})
+   }
    if(relay){
     if(!meta.private || !['push','pr'].includes(scope))return result(403)
     const cmd=delegated ? await relayRequest(req,meta,scope) : null

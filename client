@@ -130,6 +130,22 @@ def relay_pr(name,argv):
  res=mint(name,'relay-pr',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
  if res.get('revoked') is not True:stop('unconfirmed; check for existing pull request')
  print('https://github.com/'+name+'/pull/'+str(int(res['number'])))
+def relay_pr_close(name,argv):
+ import argparse
+ p=argparse.ArgumentParser(prog='gh pr close',allow_abbrev=False)
+ p.add_argument('target')
+ p.add_argument('-R','--repo')
+ p.add_argument('-c','--comment',default='')
+ p.add_argument('-d','--delete-branch',action='store_true')
+ a=p.parse_args(argv[2:])
+ m=re.search(r'(?:^|/)(\d+)$',a.target.strip())
+ if not m:stop('specify pull request number to close')
+ num=int(m.group(1))
+ data={'number':num}
+ if a.comment:data['comment']=a.comment
+ res=mint(name,'relay-pr-close',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
+ if res.get('revoked') is not True or res.get('closed') is not True:stop('unconfirmed; check pull request state')
+ print('Closed pull request https://github.com/'+name+'/pull/'+str(num))
 def operation(args):
  # Ignore the global repo selector when recognizing subcommands.
  cmd=[]
@@ -141,6 +157,8 @@ def operation(args):
    skip=True
   elif not arg.startswith('--repo='):
    cmd.append(arg)
+ if cmd[:2]==['pr','close']:
+  return 'pr-close'
  if cmd[:2] in (['pr','create'],['pr','edit'],['pr','comment']):
   return 'pr'
  if cmd[:2] in (['run','list'],['run','view'],['run','watch'],['run','download'],['workflow','list'],['workflow','view'],['pr','checks']):
@@ -164,6 +182,9 @@ if sys.argv[0].endswith('/gh'):
   if a=='--hostname' or a.startswith('--hostname='):stop('only github.com is supported')
  name=selected or (repo(os.environ['GH_REPO']) if os.getenv('GH_REPO') else current())
  op=operation(args)
+ if op=='pr-close':
+  relay_pr_close(name,args)
+  sys.exit(0)
  if name in relay_repos and op=='pr':
   relay_pr(name,args)
   sys.exit(0)
