@@ -1,7 +1,9 @@
 import w from './index.mjs'
 import assert from 'node:assert/strict'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+const execFileAsync = promisify(execFile)
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -130,11 +132,13 @@ const server = http.createServer(async (req, res) => {
 })
 await new Promise((resolve) => server.listen(sockPath, resolve))
 try {
-  const stdout = execFileSync(
+  const { stdout: rawOut, stderr: rawErr } = await execFileAsync(
     'python3',
     [path.resolve('./client'), 'readonly-session', targetId, '--ttl', '120'],
     { env: { ...process.env, AGENTOPS_BROKER_SOCK: sockPath }, encoding: 'utf8' },
-  ).trim()
+  )
+  const stdout = rawOut.trim()
+  assert.equal(rawErr, '')
   assert.match(stdout, /^__readonly_verify=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/)
   assert.equal(stdout.includes('\n'), false)
 } finally {
