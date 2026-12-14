@@ -154,6 +154,37 @@ def relay_pr_close(name,argv):
  res=mint(name,'relay-pr-close',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
  if res.get('revoked') is not True or res.get('closed') is not True:stop('unconfirmed; check pull request state')
  print('Closed pull request https://github.com/'+name+'/pull/'+str(num))
+def _parse_readonly_response(raw):
+ try:
+  data=json.loads(raw.decode('utf-8'))
+ except (UnicodeDecodeError,ValueError):
+  stop('invalid broker response')
+ if not isinstance(data,dict) or data.get('scope')!='readonly-session':
+  stop('unexpected broker response')
+ cookie=data.get('cookie')
+ cookie_name=data.get('cookieName')
+ origin=data.get('origin')
+ expires=data.get('expires')
+ ttl_seconds=data.get('ttlSeconds')
+ if not (
+  isinstance(cookie,str) and cookie
+  and isinstance(cookie_name,str) and cookie_name
+  and isinstance(origin,str) and origin.startswith('https://')
+  and isinstance(expires,int) and not isinstance(expires,bool) and expires>0
+  and isinstance(ttl_seconds,int) and not isinstance(ttl_seconds,bool) and 30<=ttl_seconds<=300
+ ):
+  stop('unexpected broker response')
+ return {
+  'cookie':cookie,
+  'cookieName':cookie_name,
+  'origin':origin,
+  'expires':expires,
+  'ttlSeconds':ttl_seconds,
+ }
+def _stop_readonly_http(status):
+ if status==403:stop('target denied')
+ if status==429:stop('rate limited')
+ stop('broker HTTP '+str(status))
 def mint_readonly_session(target_id,ttl=None):
  if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}',target_id):stop('invalid readonly-session target')
  hdrs={'X-Operation':'readonly-session','X-Target':target_id}
@@ -168,27 +199,33 @@ def mint_readonly_session(target_id,ttl=None):
     self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
     self.sock.settimeout(35)
     self.sock.connect(sock_path)
+  conn=None
   try:
    conn=UnixHTTP('localhost',timeout=35)
    conn.request('POST','/v1/token',body=b'',headers=hdrs)
    r=conn.getresponse()
    raw=r.read()
-   conn.close()
-   if r.status!=200:stop('target denied' if r.status==403 else 'broker HTTP '+str(r.status))
-   data=json.loads(raw)
-   if data.get('scope')!='readonly-session' or not data.get('cookie'):stop('unexpected broker response')
-   return data
-  except OSError:stop('broker unavailable')
- url=(root/'url').read_text().strip()
+   status=r.status
+  except (OSError,http.client.HTTPException):stop('broker unavailable')
+  finally:
+   if conn is not None:
+    try:conn.close()
+    except OSError:pass
+  if status!=200:_stop_readonly_http(status)
+  return _parse_readonly_response(raw)
+ try:
+  url=(root/'url').read_text().strip()
+  device_tok=(root/'device').read_text().strip()
+ except OSError:stop('broker unavailable')
  if not re.fullmatch(r'https://agentops-builder\.[\w-]+\.workers\.dev/v1/token',url):stop('invalid endpoint')
- req=u.Request(url,headers={'User-Agent':'AgentOps-Builder/1.0','Authorization':'Bearer '+(root/'device').read_text().strip(),**hdrs},method='POST',data=b'')
+ req=u.Request(url,headers={'User-Agent':'AgentOps-Builder/1.0','Authorization':'Bearer '+device_tok,**hdrs},method='POST',data=b'')
+ import http.client
  try:
   with u.build_opener(LocalOnly).open(req,timeout=35) as r:
-   data=json.load(r)
-   if data.get('scope')!='readonly-session' or not data.get('cookie'):stop('unexpected broker response')
-   return data
- except err.HTTPError as e:stop('target denied' if e.code==403 else 'broker HTTP '+str(e.code))
- except OSError:stop('broker unavailable')
+   raw=r.read()
+ except err.HTTPError as e:_stop_readonly_http(e.code)
+ except (err.URLError,OSError,http.client.HTTPException):stop('broker unavailable')
+ return _parse_readonly_response(raw)
 def readonly_session_cmd(argv):
  import argparse
  p=argparse.ArgumentParser(prog='agentops-builder readonly-session',allow_abbrev=False)
@@ -198,7 +235,7 @@ def readonly_session_cmd(argv):
  a=p.parse_args(argv)
  data=mint_readonly_session(a.target.strip(),ttl=a.ttl)
  if a.as_json:
-  print(json.dumps({'cookie':data['cookie'],'cookieName':data['cookieName'],'origin':data['origin'],'expires':data['expires'],'ttlSeconds':data['ttlSeconds']},separators=(',',':')))
+  print(json.dumps(data,separators=(',',':')))
  else:
   print(data['cookie'])
 def relay_ops(argv):

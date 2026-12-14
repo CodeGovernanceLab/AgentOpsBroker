@@ -15,7 +15,11 @@ from the broker Worker.
   handles scoped server-side relays (`relay-ops`, `relay-pr`, `relay-push`) and
   short-lived HMAC `readonly-session` cookies (`<= 300s`, origin-bound,
   `readonly_verify` GET-only role) for allowlisted interactive verification
-  targets whose write-guard `403` enforcement is declared on record.
+  targets. `readonly-session` is separated from write-capable roles: it requires
+  the dedicated `verifier` role (`readonlyTargets` only, zero write/relay/ops
+  grants) granted as a separate device capability, verifiable write-guard `403`
+  evidence not older than 30 days, and a per-device mint cap (`<= 12` per hour).
+  Each device token's `expires` timestamp bounds total exposure.
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
   (supports `gh` wrapping, `check <owner/repo> [scope]`, allowlisted
   `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, and
