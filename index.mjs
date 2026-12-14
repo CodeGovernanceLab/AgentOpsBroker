@@ -2,6 +2,130 @@ const enc = new TextEncoder()
 const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
 const json64 = obj => b64(enc.encode(JSON.stringify(obj)))
 const reply = (status, body = {}) => Response.json(body, {status, headers:{'Cache-Control':'no-store'}})
+const READONLY_MAX_TTL = 300
+const READONLY_MIN_TTL = 30
+const TARGET_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const COOKIE_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/
+const SECRET_ENV_RE = /^READONLY_VERIFY_SECRET_[A-Z0-9_]+$/
+
+function validHttpsOrigin(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('https://')) return ''
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:' || !u.hostname) return ''
+    return u.origin === raw.replace(/\/+$/, '') && (u.pathname === '/' || u.pathname === '') && !u.search && !u.hash ? u.origin : ''
+  } catch {
+    return ''
+  }
+}
+
+async function signReadonlySession(secret, origin, ttlSeconds, nowSec = Math.floor(Date.now() / 1000)) {
+  const payload = {
+    aud: origin,
+    exp: nowSec + ttlSeconds,
+    iat: nowSec,
+    iss: 'cloud-deploy-kit',
+    role: 'readonly_verify',
+  }
+  const body = json64(payload)
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret.trim()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const sig = b64(await crypto.subtle.sign('HMAC', key, enc.encode(body)))
+  return { token: `${body}.${sig}`, exp: payload.exp, iat: payload.iat }
+}
+
+function resolveReadonlySecret(env, targetId, secretEnv) {
+  if (typeof secretEnv === 'string' && SECRET_ENV_RE.test(secretEnv)) {
+    const direct = String(env?.[secretEnv] || '').trim()
+    if (direct.length >= 16) return direct
+  }
+  const rawMap = String(env?.READONLY_VERIFY_SECRETS || '').trim()
+  if (rawMap) {
+    try {
+      const parsed = JSON.parse(rawMap)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.hasOwn(parsed, targetId)) {
+        const mapped = String(parsed[targetId] || '').trim()
+        if (mapped.length >= 16) return mapped
+      }
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+async function handleReadonlySession(req, env, policy, role, label) {
+  const logAudit = (status, extra = {}) => {
+    console.log(JSON.stringify({ device: label, operation: 'readonly-session', status, stage: 'readonly-session', ...extra }))
+  }
+  const targetId = String(req.headers.get('X-Target') || '').trim()
+  if (!TARGET_ID_RE.test(targetId)) {
+    logAudit(403, { target: 'invalid' })
+    return reply(403)
+  }
+  const allowedTargets = Array.isArray(role.readonlyTargets) ? role.readonlyTargets : []
+  const catalog = policy.readonlyTargets
+  if (!allowedTargets.includes(targetId) || !catalog || typeof catalog !== 'object' || !Object.hasOwn(catalog, targetId)) {
+    logAudit(403, { target: targetId })
+    return reply(403)
+  }
+  const cfg = catalog[targetId]
+  if (!cfg || typeof cfg !== 'object') {
+    logAudit(403, { target: targetId })
+    return reply(403)
+  }
+  const origin = validHttpsOrigin(cfg.origin)
+  const cookieName = String(cfg.cookieName || '__readonly_verify').trim()
+  const maxTtl = cfg.maxTtlSeconds
+  const writeGuardOk = (
+    cfg.getOnlyEnforced === true
+    && cfg.writeGuardVerified === true
+    && typeof cfg.writeGuardPath === 'string'
+    && cfg.writeGuardPath.startsWith('/')
+    && typeof cfg.writeGuardEvidence === 'string'
+    && cfg.writeGuardEvidence.trim().length > 0
+  )
+  if (
+    !origin
+    || !COOKIE_NAME_RE.test(cookieName)
+    || !writeGuardOk
+    || !Number.isSafeInteger(maxTtl)
+    || maxTtl < READONLY_MIN_TTL
+    || maxTtl > READONLY_MAX_TTL
+  ) {
+    logAudit(403, { target: targetId, reason: 'policy-guard' })
+    return reply(403)
+  }
+  let requestedTtl = maxTtl
+  const ttlHdr = req.headers.get('X-TTL')
+  if (ttlHdr !== null && ttlHdr.trim() !== '') {
+    if (!/^\d+$/.test(ttlHdr.trim())) {
+      logAudit(403, { target: targetId, reason: 'invalid-ttl' })
+      return reply(403)
+    }
+    requestedTtl = Number(ttlHdr.trim())
+  }
+  if (!Number.isSafeInteger(requestedTtl) || requestedTtl < READONLY_MIN_TTL || requestedTtl > Math.min(READONLY_MAX_TTL, maxTtl)) {
+    logAudit(403, { target: targetId, reason: 'ttl-out-of-bounds' })
+    return reply(403)
+  }
+  const secret = resolveReadonlySecret(env, targetId, cfg.secretEnv)
+  if (!secret) {
+    logAudit(403, { target: targetId, reason: 'secret-unconfigured' })
+    return reply(403)
+  }
+  const { token, exp } = await signReadonlySession(secret, origin, requestedTtl)
+  logAudit(200, { target: targetId, expires: exp, ttlSeconds: requestedTtl })
+  return reply(200, {
+    scope: 'readonly-session',
+    target: targetId,
+    origin,
+    cookieName,
+    token,
+    cookie: `${cookieName}=${token}`,
+    expires: exp,
+    ttlSeconds: requestedTtl,
+  })
+}
 async function github(path, auth, payload, method) {
   const r = await fetch('https://api.github.com/'+path, {
     redirect:'manual', method:method || (payload ? 'POST':'GET'),
@@ -101,16 +225,17 @@ export default {
    if (!device.label || !(Date.now()/1000 < device.expires)) return reply(401)
    label=device.label
    if(!(await env.LIMIT.limit({key:label})).success) return result(429)
+   const role=policy.roles?.[device.role]
+   if(!role) return result(403)
+   const action=req.headers.get('X-Operation') || 'read'
+   if(action==='readonly-session') return handleReadonlySession(req,env,policy,role,label)
    const repo=req.headers.get('X-Repository')||''
    if(!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) return result(403)
    const [owner,name]=repo.split('/')
-   const role=policy.roles?.[device.role]
-   if(!role) return result(403)
    const ownerRead=role.readOwners.includes(owner)
    const listed=role.read.includes(repo)
    if(!listed && !ownerRead) return result(403)
    target=repo
-   const action=req.headers.get('X-Operation') || 'read'
    const scope=({'relay-approved':'push','relay-approved-check':'push','relay-push':'push','relay-pr':'pr','relay-pr-close':'pr','relay-ops':'ops','relay-ops-check':'ops','workflow-check':'workflow-push','push-check':'push','pr-check':'pr'})[action] || action
    const workflow=scope==='workflow-push'
    if(!['read','diagnose','push','pr','workflow-push','ops'].includes(scope)) return result(403)

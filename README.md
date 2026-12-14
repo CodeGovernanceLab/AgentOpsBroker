@@ -12,12 +12,15 @@ from the broker Worker.
 
 - `index.mjs` — Cloudflare Worker validating device tokens, repository rulesets,
   and per-repository scopes before minting short-lived GitHub App tokens. Also
-  handles scoped server-side relays (`relay-ops`, `relay-pr`, `relay-push`) so
-  development hosts never hold broad `issues: write` or direct private-repo
-  credentials.
+  handles scoped server-side relays (`relay-ops`, `relay-pr`, `relay-push`) and
+  short-lived HMAC `readonly-session` cookies (`<= 300s`, origin-bound,
+  `readonly_verify` GET-only role) for allowlisted interactive verification
+  targets whose write-guard `403` enforcement is declared on record.
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
-  (supports `gh` wrapping, `check <owner/repo> [scope]`, and allowlisted
-  `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`).
+  (supports `gh` wrapping, `check <owner/repo> [scope]`, allowlisted
+  `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, and
+  `readonly-session <target>` which prints the ephemeral cookie to stdout only
+  for piping into a local Playwright session).
   Reads optional relay-only repositories from `AGENTOPS_BROKER_RELAY_REPOS` or
   `~/.config/agentops/broker/relay-repos` (one `owner/repo` per line).
 - `policy/policy.example.json` — schema example for the Worker `POLICY` secret.

@@ -154,6 +154,53 @@ def relay_pr_close(name,argv):
  res=mint(name,'relay-pr-close',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
  if res.get('revoked') is not True or res.get('closed') is not True:stop('unconfirmed; check pull request state')
  print('Closed pull request https://github.com/'+name+'/pull/'+str(num))
+def mint_readonly_session(target_id,ttl=None):
+ if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}',target_id):stop('invalid readonly-session target')
+ hdrs={'X-Operation':'readonly-session','X-Target':target_id}
+ if ttl is not None:
+  if not (30<=ttl<=300):stop('ttl must be between 30 and 300 seconds')
+  hdrs['X-TTL']=str(ttl)
+ sock_path=os.getenv('AGENTOPS_BROKER_SOCK','/run/agentops-broker/proxy.sock')
+ if sock_path and os.path.exists(sock_path):
+  import http.client,socket
+  class UnixHTTP(http.client.HTTPConnection):
+   def connect(self):
+    self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+    self.sock.settimeout(35)
+    self.sock.connect(sock_path)
+  try:
+   conn=UnixHTTP('localhost',timeout=35)
+   conn.request('POST','/v1/token',body=b'',headers=hdrs)
+   r=conn.getresponse()
+   raw=r.read()
+   conn.close()
+   if r.status!=200:stop('target denied' if r.status==403 else 'broker HTTP '+str(r.status))
+   data=json.loads(raw)
+   if data.get('scope')!='readonly-session' or not data.get('cookie'):stop('unexpected broker response')
+   return data
+  except OSError:stop('broker unavailable')
+ url=(root/'url').read_text().strip()
+ if not re.fullmatch(r'https://agentops-builder\.[\w-]+\.workers\.dev/v1/token',url):stop('invalid endpoint')
+ req=u.Request(url,headers={'User-Agent':'AgentOps-Builder/1.0','Authorization':'Bearer '+(root/'device').read_text().strip(),**hdrs},method='POST',data=b'')
+ try:
+  with u.build_opener(LocalOnly).open(req,timeout=35) as r:
+   data=json.load(r)
+   if data.get('scope')!='readonly-session' or not data.get('cookie'):stop('unexpected broker response')
+   return data
+ except err.HTTPError as e:stop('target denied' if e.code==403 else 'broker HTTP '+str(e.code))
+ except OSError:stop('broker unavailable')
+def readonly_session_cmd(argv):
+ import argparse
+ p=argparse.ArgumentParser(prog='agentops-builder readonly-session',allow_abbrev=False)
+ p.add_argument('target')
+ p.add_argument('--ttl',type=int,default=None)
+ p.add_argument('--json',action='store_true',dest='as_json')
+ a=p.parse_args(argv)
+ data=mint_readonly_session(a.target.strip(),ttl=a.ttl)
+ if a.as_json:
+  print(json.dumps({'cookie':data['cookie'],'cookieName':data['cookieName'],'origin':data['origin'],'expires':data['expires'],'ttlSeconds':data['ttlSeconds']},separators=(',',':')))
+ else:
+  print(data['cookie'])
 def relay_ops(argv):
  import argparse
  p=argparse.ArgumentParser(prog='agentops-builder ops',allow_abbrev=False)
@@ -266,6 +313,8 @@ elif args==['get']:
   print('username=x-access-token\npassword='+mint(fields['path'],op,target)['token'])
 elif args and args[0]=='ops':
  relay_ops(args[1:])
+elif args and args[0]=='readonly-session':
+ readonly_session_cmd(args[1:])
 elif args and args[0]=='check':
  name=repo(args[1]) if len(args)>1 else current()
  op=args[2] if len(args)>2 else 'read'

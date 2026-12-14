@@ -24,4 +24,6 @@ jobs:
         run: |
           python3 -c 'import json; d=json.load(open("policy/policy.example.json")); assert d["devices"] and d["roles"]["developer"]'
       - name: Run broker unit tests
-        run: node tests.mjs
+        run: |
+          node tests.mjs
+          node test-readonly-session.mjs

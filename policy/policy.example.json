@@ -18,7 +18,20 @@
       "workflows": [],
       "opsDispatch": ["example-org/example-repo"],
       "relay": ["example-org/private-records"],
+      "readonlyTargets": ["example-console"],
       "checkNames": ["CI"]
+    }
+  },
+  "readonlyTargets": {
+    "example-console": {
+      "origin": "https://console.example.com",
+      "cookieName": "__readonly_verify",
+      "secretEnv": "READONLY_VERIFY_SECRET_EXAMPLE_CONSOLE",
+      "maxTtlSeconds": 300,
+      "getOnlyEnforced": true,
+      "writeGuardPath": "/api/draft",
+      "writeGuardVerified": true,
+      "writeGuardEvidence": "example-org/example-repo: write-guard POST /api/draft -> 403 verified"
     }
   }
 }
