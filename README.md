@@ -19,6 +19,7 @@ from the broker Worker.
   Real device and repository policies stay in a private repository and are
   uploaded only via `wrangler secret put POLICY`.
 - `tests.mjs`, `test-*.mjs` — offline unit tests.
+- `.github/workflows/broker-deploy.yml` — deploys Worker code on Owner-approved merges to `main` via the `broker-production` environment (`CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`), preserving existing Worker secrets.
 
 ## Local checks
 

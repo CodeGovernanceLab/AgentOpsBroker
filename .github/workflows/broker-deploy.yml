@@ -1,0 +1,48 @@
+name: Deploy broker worker
+
+# Deploys the AgentOpsBroker Cloudflare Worker (`agentops-builder`) from main.
+# Worker code changes reach main only through an Owner-approved pull request.
+# Existing Worker secrets (APP_ID, SIGNING_KEY, POLICY) are preserved by
+# `wrangler deploy`; private POLICY updates are deployed from the owner's
+# private records repository.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "index.mjs"
+      - "wrangler.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: broker-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy broker worker
+    if: github.repository == 'CodeGovernanceLab/AgentOpsBroker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: broker-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Run broker unit tests
+        run: node tests.mjs
+      - name: Deploy Cloudflare Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            [ -n "${!v}" ] || { echo "$v is not set in broker-production environment"; exit 1; }
+          done
+          npx --yes --package wrangler@4.167.0 -- wrangler deploy
