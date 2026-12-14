@@ -17,7 +17,7 @@ from the broker Worker.
   credentials.
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
   (supports `gh` wrapping, `check <owner/repo> [scope]`, and allowlisted
-  `ops run|enable|disable <owner/repo> <workflow.yml>` via `relay-ops`).
+  `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`).
   Reads optional relay-only repositories from `AGENTOPS_BROKER_RELAY_REPOS` or
   `~/.config/agentops/broker/relay-repos` (one `owner/repo` per line).
 - `policy/policy.example.json` — schema example for the Worker `POLICY` secret.
