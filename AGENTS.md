@@ -21,4 +21,6 @@ node tests.mjs
   private keys, private repository names, account IDs, or personal details.
 - Never push directly to `main`; always open a pull request on a topic branch.
 - Private policy lives in the owner's private records repository and is deployed
-  to the Worker via `wrangler secret put POLICY`.
+  to the Worker `POLICY` secret via its protected GitHub Actions workflow
+  (`broker-production` environment, single-account Cloudflare Account API Token);
+  manual `wrangler secret put POLICY` is break-glass only.
