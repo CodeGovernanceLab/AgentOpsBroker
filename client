@@ -154,6 +154,47 @@ def relay_pr_close(name,argv):
  res=mint(name,'relay-pr-close',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
  if res.get('revoked') is not True or res.get('closed') is not True:stop('unconfirmed; check pull request state')
  print('Closed pull request https://github.com/'+name+'/pull/'+str(num))
+def relay_ops(argv):
+ import argparse
+ p=argparse.ArgumentParser(prog='agentops-builder ops',allow_abbrev=False)
+ p.add_argument('action',choices=('run','enable','disable'))
+ p.add_argument('workflow')
+ p.add_argument('-R','--repo')
+ p.add_argument('-m','--note',default='')
+ a=p.parse_args(argv)
+ name=repo(a.repo) if a.repo else (repo(os.environ['GH_REPO']) if os.getenv('GH_REPO') else current())
+ wf=a.workflow.strip()
+ if len(wf)>128 or '..' in wf or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml',wf):stop('invalid workflow filename')
+ note=a.note.strip()
+ if len(note)>1000 or re.search(r'(?im)^\s*agentops-workflow\s*:',note):stop('invalid ops note')
+ data={'action':a.action,'workflow':wf}
+ if note:data['note']=note
+ res=mint(name,'relay-ops',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
+ if res.get('revoked') is not True or not isinstance(res.get('number'),int):stop('unconfirmed; check repository issues')
+ print('https://github.com/'+name+'/issues/'+str(res['number']))
+def select_repo(argv):
+ selected=None
+ for i,a in enumerate(argv):
+  if a in ('-R','--repo') and i+1<len(argv):selected=repo(argv[i+1])
+  if a.startswith('--repo='):selected=repo(a.split('=',1)[1])
+  if a.startswith(('/repos/','repos/')) and '{' not in a:selected=repo('/'.join(a.lstrip('/').split('/')[1:3]))
+  if a.startswith(('https://github.com/',)):selected=repo('/'.join(a.split('/')[3:5]))
+  if a=='--hostname' or a.startswith('--hostname='):stop('only github.com is supported')
+ if selected is None and len(argv)>=3 and argv[0]=='repo' and argv[1] in ('view','clone','sync','deploy-key','credits','fork'):
+  skip=False
+  for a in argv[2:]:
+   if skip:
+    skip=False
+    continue
+   if a=='--':break
+   if a in ('-q','--jq','-t','--template','--json','-b','--branch','--upstream-remote-name','--remote-name'):
+    skip=True
+    continue
+   if a.startswith('-'):continue
+   if re.fullmatch(r'(?:https://github\.com/|git@github\.com:|github\.com/)?[\w.-]+/[\w.-]+(?:\.git)?/?',a):
+    selected=repo(a)
+   break
+ return selected
 def operation(args):
  # Ignore the global repo selector when recognizing subcommands.
  cmd=[]
@@ -181,13 +222,7 @@ if sys.argv[0].endswith('/gh'):
  if args[:2] in (['auth','login'],['auth','setup-git'],['auth','token']):stop('personal login disabled for this helper')
  if 'auth' in args or not args or '--help' in args or '--version' in args:
   os.execv(cli,[cli,*args])
- selected=None
- for i,a in enumerate(args):
-  if a in ('-R','--repo') and i+1<len(args):selected=repo(args[i+1])
-  if a.startswith('--repo='):selected=repo(a.split('=',1)[1])
-  if a.startswith(('/repos/','repos/')) and '{' not in a:selected=repo('/'.join(a.lstrip('/').split('/')[1:3]))
-  if a.startswith(('https://github.com/',)):selected=repo('/'.join(a.split('/')[3:5]))
-  if a=='--hostname' or a.startswith('--hostname='):stop('only github.com is supported')
+ selected=select_repo(args)
  name=selected or (repo(os.environ['GH_REPO']) if os.getenv('GH_REPO') else current())
  op=operation(args)
  if op=='pr-close':
@@ -229,11 +264,13 @@ elif args==['get']:
    target=(os.environ['AGENTOPS_WORKFLOW_REF'],os.environ['AGENTOPS_WORKFLOW_HEAD'])
    op='workflow-push'
   print('username=x-access-token\npassword='+mint(fields['path'],op,target)['token'])
+elif args and args[0]=='ops':
+ relay_ops(args[1:])
 elif args and args[0]=='check':
  name=repo(args[1]) if len(args)>1 else current()
  op=args[2] if len(args)>2 else 'read'
- if op not in ('read','push','diagnose','pr','workflow-push'):stop('unknown check scope')
- probe={'push':'push-check','pr':'pr-check','workflow-push':'workflow-check'}.get(op)
+ if op not in ('read','push','diagnose','pr','workflow-push','ops'):stop('unknown check scope')
+ probe={'push':'push-check','pr':'pr-check','workflow-push':'workflow-check','ops':'relay-ops-check'}.get(op)
  target=None
  if op=='workflow-push':
   r=sp.run(['git','remote','get-url','origin'],capture_output=True,text=True)

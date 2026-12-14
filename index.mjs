@@ -58,6 +58,16 @@ async function closeRequest(req) {
  if(typeof body!=='string' || body.trim().length>2000) return
  return {number,comment:body.trim()}
 }
+async function opsRequest(req) {
+ let parsed
+ try{ parsed=await req.json() }catch{ return }
+ const {action,workflow,note}=parsed || {}
+ if(!['run','enable','disable'].includes(action)) return
+ if(typeof workflow!=='string' || workflow.length>128 || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$/.test(workflow) || workflow.includes('..')) return
+ const text=note===undefined || note===null ? '' : note
+ if(typeof text!=='string' || text.trim().length>1000 || /^\s*agentops-workflow\s*:/im.test(text)) return
+ return {action,workflow,note:text.trim()}
+}
 async function relayRequest(req,meta,scope) {
  if(scope==='pr'){
   const {head,title,body,draft,base}=await req.json()
@@ -101,17 +111,21 @@ export default {
    if(!listed && !ownerRead) return result(403)
    target=repo
    const action=req.headers.get('X-Operation') || 'read'
-   const scope=({'relay-approved':'push','relay-approved-check':'push','relay-push':'push','relay-pr':'pr','relay-pr-close':'pr','workflow-check':'workflow-push','push-check':'push','pr-check':'pr'})[action] || action
+   const scope=({'relay-approved':'push','relay-approved-check':'push','relay-push':'push','relay-pr':'pr','relay-pr-close':'pr','relay-ops':'ops','relay-ops-check':'ops','workflow-check':'workflow-push','push-check':'push','pr-check':'pr'})[action] || action
    const workflow=scope==='workflow-push'
-   if(!['read','diagnose','push','pr','workflow-push'].includes(scope)) return result(403)
+   if(!['read','diagnose','push','pr','workflow-push','ops'].includes(scope)) return result(403)
    operation=action
+   const ops=action==='relay-ops' || action==='relay-ops-check'
+   if(scope==='ops' && !ops) return result(403)
+   const opsAllowed=Array.isArray(role.opsDispatch) && role.opsDispatch.includes(repo)
+   if(ops && !opsAllowed) return result(403)
    if(action==='diagnose' && !ownerRead && !role.diagnose.includes(repo)) return result(403)
    const relay=role.relay?.includes(repo)
    const ids=JSON.parse(env.REPO_IDS)
    const repoId=ids[repo]
    // New repositories in a trusted account can still be read. Existing
    // developer grants, including both relay-only repositories, must be pinned.
-   const registered=relay || Object.hasOwn(role.write || {},repo) || role.workflows.includes(repo)
+   const registered=relay || Object.hasOwn(role.write || {},repo) || role.workflows.includes(repo) || opsAllowed
    if((registered || repoId!==undefined) && !(Number.isSafeInteger(repoId) && repoId>0))return result(403)
    const once=action==='relay-approved' || action==='relay-approved-check'
    const permit=once && env.APPROVED_PUSH ? JSON.parse(env.APPROVED_PUSH) : null
@@ -139,7 +153,8 @@ export default {
     const permissions=scope==='diagnose' ? {contents:'read',pull_requests:'read',actions:'read',checks:'read',statuses:'read'} :
       scope==='read' ? {contents:'read',pull_requests:'read'} :
       scope==='workflow-push' ? {contents:'write',workflows:'write'} :
-      scope==='push' ? {contents:'write',pull_requests:'read'} : {contents:'read',pull_requests:'write'}
+      scope==='push' ? {contents:'write',pull_requests:'read'} :
+      scope==='ops' ? {issues:'write'} : {contents:'read',pull_requests:'write'}
     const t=await github('app/installations/'+installation.id+'/access_tokens',app,{
       ...(repoId ? {repository_ids:[repoId]} : {repositories:[name]}),permissions
     })
@@ -185,6 +200,30 @@ export default {
      await revoke(grant.token)
     }
     return result(200,{scope:action,relay:true,revoked:true,number:cmd.number,closed:true,commented:Boolean(cmd.comment),permissions:grant.permissions})
+   }
+   if(ops){
+    if(meta.has_issues===false) return result(403)
+    const cmd=action==='relay-ops' ? await opsRequest(req) : null
+    if(action==='relay-ops' && !cmd) return result(403)
+    stage='issue'
+    const grant=await issue('ops')
+    let number
+    try{
+     if(action==='relay-ops'){
+      stage='create'
+      const body='agentops-workflow: '+cmd.workflow+(cmd.note ? '\n\n'+cmd.note : '')
+      const created=await github(base+'/issues',grant.token,{
+       title:'AgentOps '+cmd.action+': '+cmd.workflow,
+       body,
+       labels:['agentops:'+cmd.action],
+      },'POST')
+      if(!Number.isInteger(created.number))throw Error('issue')
+      number=created.number
+     }
+    }finally{
+     await revoke(grant.token)
+    }
+    return result(200,{scope:action,relay:true,revoked:true,number,action:cmd?.action,workflow:cmd?.workflow,permissions:grant.permissions})
    }
    if(relay){
     if(!meta.private || !['push','pr'].includes(scope))return result(403)
@@ -248,7 +287,7 @@ export default {
    }
    return result(200,{token:grant.token,scope:action,permissions:grant.permissions})
   } catch (e) {
-   const detail = typeof e?.message === 'string' && /^(github-\d{3}|scope|permissions|revocation|discovery|protocol|ref changed|git|rejected|pr|repository identity mismatch)$/.test(e.message) ? e.message : undefined
+   const detail = typeof e?.message === 'string' && /^(github-\d{3}|scope|permissions|revocation|discovery|protocol|ref changed|git|rejected|pr|issue|repository identity mismatch)$/.test(e.message) ? e.message : undefined
    return result(502,{stage},detail)
   }
  }
