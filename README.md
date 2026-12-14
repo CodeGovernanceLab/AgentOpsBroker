@@ -32,6 +32,11 @@ from the broker Worker.
   repository and are synced via its protected GitHub Actions policy-deploy
   workflow (`broker-production` environment with a single-account Cloudflare
   Account API Token; manual `wrangler secret put POLICY` is break-glass only).
+- `vps-proxy/` — credential-isolated Linux Unix-socket proxy
+  (`agentops-broker-proxy.py`), hardened `systemd` unit
+  (`agentops-broker-proxy.service`), install/upgrade guide, and header-parity
+  tests (`test_proxy_headers.py`) ensuring every header sent by `client` and
+  read by `index.mjs` is allowlisted.
 - `tests.mjs`, `test-*.mjs` — offline unit tests.
 - `.github/workflows/broker-deploy.yml` — deploys Worker code on Owner-approved merges to `main` via the `broker-production` environment (`CLOUDFLARE_API_TOKEN` Account API Token, `CLOUDFLARE_ACCOUNT_ID`), preserving existing Worker secrets.
 

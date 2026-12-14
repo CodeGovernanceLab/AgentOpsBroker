@@ -1,0 +1,24 @@
+[Unit]
+Description=AgentOps Broker Unix Socket Proxy (credential isolated)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agentops-broker
+Group=dev
+RuntimeDirectory=agentops-broker
+RuntimeDirectoryMode=0750
+UMask=0007
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/etc/agentops-broker
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ExecStart=/usr/bin/python3 /usr/local/libexec/agentops-broker-proxy.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -27,3 +27,4 @@ jobs:
         run: |
           node tests.mjs
           node test-readonly-session.mjs
+          python3 -m unittest discover -s vps-proxy -p 'test_*.py' -v
