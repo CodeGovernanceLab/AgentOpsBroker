@@ -2,6 +2,189 @@ const enc = new TextEncoder()
 const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
 const json64 = obj => b64(enc.encode(JSON.stringify(obj)))
 const reply = (status, body = {}) => Response.json(body, {status, headers:{'Cache-Control':'no-store'}})
+const READONLY_MAX_TTL = 300
+const READONLY_MIN_TTL = 30
+const READONLY_HOURLY_CAP = 12
+const READONLY_HOURLY_WINDOW_MS = 3600 * 1000
+const READONLY_EVIDENCE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+const READONLY_FUTURE_SKEW_MS = 5 * 60 * 1000
+const TARGET_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const COOKIE_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/
+const SECRET_ENV_RE = /^READONLY_VERIFY_SECRET_[A-Z0-9_]+$/
+const AUDIT_WORKFLOW_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/\.github\/workflows\/(?:live-readonly-verify|live-ui-audit)\.ya?ml$/
+const SHA40_RE = /^[0-9a-f]{40}$/
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
+
+const readonlyMintTimestamps = new Map()
+
+export function resetReadonlyMintBuckets() {
+  readonlyMintTimestamps.clear()
+}
+
+function consumeReadonlyMintSlot(label, nowMs = Date.now()) {
+  const cutoff = nowMs - READONLY_HOURLY_WINDOW_MS
+  const prev = readonlyMintTimestamps.get(label) || []
+  const recent = prev.filter((ts) => ts > cutoff)
+  if (recent.length >= READONLY_HOURLY_CAP) {
+    readonlyMintTimestamps.set(label, recent)
+    return false
+  }
+  recent.push(nowMs)
+  readonlyMintTimestamps.set(label, recent)
+  return true
+}
+
+function validHttpsOrigin(raw) {
+  if (typeof raw !== 'string' || !raw.startsWith('https://')) return ''
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) return ''
+    if (u.pathname !== '/' || u.search || u.hash) return ''
+    return u.origin === raw ? u.origin : ''
+  } catch {
+    return ''
+  }
+}
+
+function isPureVerifierRole(roleObj) {
+  if (!roleObj || typeof roleObj !== 'object' || Array.isArray(roleObj)) return false
+  const keys = Object.keys(roleObj)
+  if (!keys.includes('readonlyTargets') || keys.some((k) => k !== 'readonlyTargets')) return false
+  return Array.isArray(roleObj.readonlyTargets) && roleObj.readonlyTargets.every((t) => typeof t === 'string' && TARGET_ID_RE.test(t))
+}
+
+function validateWriteGuardEvidence(cfg, nowMs = Date.now()) {
+  if (cfg.getOnlyEnforced !== true || cfg.writeGuardVerified !== true) return { ok: false, reason: 'policy-guard' }
+  if (typeof cfg.writeGuardPath !== 'string' || !cfg.writeGuardPath.startsWith('/')) return { ok: false, reason: 'policy-guard' }
+  const ev = cfg.writeGuardEvidence
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return { ok: false, reason: 'evidence-invalid' }
+  if (typeof ev.workflow !== 'string' || !AUDIT_WORKFLOW_RE.test(ev.workflow)) return { ok: false, reason: 'evidence-invalid' }
+  if (!Number.isSafeInteger(ev.run_id) || ev.run_id <= 0) return { ok: false, reason: 'evidence-invalid' }
+  if (typeof ev.head_sha !== 'string' || !SHA40_RE.test(ev.head_sha)) return { ok: false, reason: 'evidence-invalid' }
+  if (ev.path !== cfg.writeGuardPath) return { ok: false, reason: 'evidence-mismatch' }
+  if (ev.method !== 'POST' || ev.status !== 403) return { ok: false, reason: 'evidence-invalid' }
+  if (typeof ev.checked_at !== 'string' || !ISO_UTC_RE.test(ev.checked_at)) return { ok: false, reason: 'evidence-invalid' }
+  const checkedMs = Date.parse(ev.checked_at)
+  if (!Number.isFinite(checkedMs)) return { ok: false, reason: 'evidence-invalid' }
+  if (checkedMs > nowMs + READONLY_FUTURE_SKEW_MS) return { ok: false, reason: 'evidence-invalid' }
+  if (nowMs - checkedMs > READONLY_EVIDENCE_MAX_AGE_MS) return { ok: false, reason: 'evidence-stale' }
+  return { ok: true, reason: null }
+}
+
+async function signReadonlySession(secret, origin, ttlSeconds, nowSec = Math.floor(Date.now() / 1000)) {
+  const payload = {
+    aud: origin,
+    exp: nowSec + ttlSeconds,
+    iat: nowSec,
+    iss: 'cloud-deploy-kit',
+    role: 'readonly_verify',
+  }
+  const body = json64(payload)
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret.trim()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const sig = b64(await crypto.subtle.sign('HMAC', key, enc.encode(body)))
+  return { token: `${body}.${sig}`, exp: payload.exp, iat: payload.iat }
+}
+
+function resolveReadonlySecret(env, targetId, secretEnv) {
+  if (typeof secretEnv === 'string' && SECRET_ENV_RE.test(secretEnv)) {
+    const direct = String(env?.[secretEnv] || '').trim()
+    if (direct.length >= 16) return direct
+  }
+  const rawMap = String(env?.READONLY_VERIFY_SECRETS || '').trim()
+  if (rawMap) {
+    try {
+      const parsed = JSON.parse(rawMap)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.hasOwn(parsed, targetId)) {
+        const mapped = String(parsed[targetId] || '').trim()
+        if (mapped.length >= 16) return mapped
+      }
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+async function handleReadonlySession(req, env, policy, device, label) {
+  const logAudit = (status, extra = {}) => {
+    console.log(JSON.stringify({ device: label, operation: 'readonly-session', status, stage: 'readonly-session', ...extra }))
+  }
+  const hasVerifierCapability = device.verifier === true || device.role === 'verifier'
+  const verifierRole = policy.roles?.verifier
+  if (!hasVerifierCapability || !isPureVerifierRole(verifierRole)) {
+    logAudit(403, { target: 'unlisted', reason: 'verifier-role-required' })
+    return reply(403)
+  }
+  const targetId = String(req.headers.get('X-Target') || '').trim()
+  if (!TARGET_ID_RE.test(targetId)) {
+    logAudit(403, { target: 'invalid' })
+    return reply(403)
+  }
+  const allowedTargets = verifierRole.readonlyTargets
+  const catalog = policy.readonlyTargets
+  if (!allowedTargets.includes(targetId) || !catalog || typeof catalog !== 'object' || !Object.hasOwn(catalog, targetId)) {
+    logAudit(403, { target: targetId })
+    return reply(403)
+  }
+  const cfg = catalog[targetId]
+  if (!cfg || typeof cfg !== 'object') {
+    logAudit(403, { target: targetId })
+    return reply(403)
+  }
+  const origin = validHttpsOrigin(cfg.origin)
+  const cookieName = String(cfg.cookieName || '__readonly_verify').trim()
+  const maxTtl = cfg.maxTtlSeconds
+  const evidenceCheck = validateWriteGuardEvidence(cfg)
+  if (
+    !origin
+    || !COOKIE_NAME_RE.test(cookieName)
+    || !evidenceCheck.ok
+    || !Number.isSafeInteger(maxTtl)
+    || maxTtl < READONLY_MIN_TTL
+    || maxTtl > READONLY_MAX_TTL
+  ) {
+    logAudit(403, { target: targetId, reason: evidenceCheck.ok ? 'policy-guard' : evidenceCheck.reason })
+    return reply(403)
+  }
+  let requestedTtl = maxTtl
+  const ttlHdr = req.headers.get('X-TTL')
+  if (ttlHdr !== null && ttlHdr.trim() !== '') {
+    if (!/^\d+$/.test(ttlHdr.trim())) {
+      logAudit(403, { target: targetId, reason: 'invalid-ttl' })
+      return reply(403)
+    }
+    requestedTtl = Number(ttlHdr.trim())
+  }
+  if (!Number.isSafeInteger(requestedTtl) || requestedTtl < READONLY_MIN_TTL || requestedTtl > Math.min(READONLY_MAX_TTL, maxTtl)) {
+    logAudit(403, { target: targetId, reason: 'ttl-out-of-bounds' })
+    return reply(403)
+  }
+  const secret = resolveReadonlySecret(env, targetId, cfg.secretEnv)
+  if (!secret) {
+    logAudit(403, { target: targetId, reason: 'secret-unconfigured' })
+    return reply(403)
+  }
+  if (env.READONLY_LIMIT && !(await env.READONLY_LIMIT.limit({ key: `readonly:${label}` })).success) {
+    logAudit(429, { target: targetId, reason: 'rate-limit' })
+    return reply(429)
+  }
+  if (!consumeReadonlyMintSlot(label)) {
+    logAudit(429, { target: targetId, reason: 'rate-limit' })
+    return reply(429)
+  }
+  const { token, exp } = await signReadonlySession(secret, origin, requestedTtl)
+  logAudit(200, { target: targetId, expires: exp, ttlSeconds: requestedTtl })
+  return reply(200, {
+    scope: 'readonly-session',
+    target: targetId,
+    origin,
+    cookieName,
+    token,
+    cookie: `${cookieName}=${token}`,
+    expires: exp,
+    ttlSeconds: requestedTtl,
+  })
+}
 async function github(path, auth, payload, method) {
   const r = await fetch('https://api.github.com/'+path, {
     redirect:'manual', method:method || (payload ? 'POST':'GET'),
@@ -101,16 +284,18 @@ export default {
    if (!device.label || !(Date.now()/1000 < device.expires)) return reply(401)
    label=device.label
    if(!(await env.LIMIT.limit({key:label})).success) return result(429)
+   const role=policy.roles?.[device.role]
+   if(!role) return result(403)
+   const action=req.headers.get('X-Operation') || 'read'
+   if(action==='readonly-session') return handleReadonlySession(req,env,policy,device,label)
+   if(device.role==='verifier') return result(403)
    const repo=req.headers.get('X-Repository')||''
    if(!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) return result(403)
    const [owner,name]=repo.split('/')
-   const role=policy.roles?.[device.role]
-   if(!role) return result(403)
    const ownerRead=role.readOwners.includes(owner)
    const listed=role.read.includes(repo)
    if(!listed && !ownerRead) return result(403)
    target=repo
-   const action=req.headers.get('X-Operation') || 'read'
    const scope=({'relay-approved':'push','relay-approved-check':'push','relay-push':'push','relay-pr':'pr','relay-pr-close':'pr','relay-ops':'ops','relay-ops-check':'ops','workflow-check':'workflow-push','push-check':'push','pr-check':'pr'})[action] || action
    const workflow=scope==='workflow-push'
    if(!['read','diagnose','push','pr','workflow-push','ops'].includes(scope)) return result(403)

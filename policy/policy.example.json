@@ -4,7 +4,8 @@
       "label": "workstation-1",
       "expires": 1800000000,
       "role": "developer",
-      "workflowBuilder": false
+      "workflowBuilder": false,
+      "verifier": true
     }
   },
   "roles": {
@@ -19,6 +20,29 @@
       "opsDispatch": ["example-org/example-repo"],
       "relay": ["example-org/private-records"],
       "checkNames": ["CI"]
+    },
+    "verifier": {
+      "readonlyTargets": ["example-console"]
+    }
+  },
+  "readonlyTargets": {
+    "example-console": {
+      "origin": "https://console.example.com",
+      "cookieName": "__readonly_verify",
+      "secretEnv": "READONLY_VERIFY_SECRET_EXAMPLE_CONSOLE",
+      "maxTtlSeconds": 300,
+      "getOnlyEnforced": true,
+      "writeGuardPath": "/api/draft",
+      "writeGuardVerified": true,
+      "writeGuardEvidence": {
+        "workflow": "example-org/example-repo/.github/workflows/live-readonly-verify.yml",
+        "run_id": 123456789,
+        "head_sha": "0123456789abcdef0123456789abcdef01234567",
+        "path": "/api/draft",
+        "method": "POST",
+        "status": 403,
+        "checked_at": "2026-12-14T18:00:00Z"
+      }
     }
   }
 }

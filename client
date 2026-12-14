@@ -154,6 +154,90 @@ def relay_pr_close(name,argv):
  res=mint(name,'relay-pr-close',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
  if res.get('revoked') is not True or res.get('closed') is not True:stop('unconfirmed; check pull request state')
  print('Closed pull request https://github.com/'+name+'/pull/'+str(num))
+def _parse_readonly_response(raw):
+ try:
+  data=json.loads(raw.decode('utf-8'))
+ except (UnicodeDecodeError,ValueError):
+  stop('invalid broker response')
+ if not isinstance(data,dict) or data.get('scope')!='readonly-session':
+  stop('unexpected broker response')
+ cookie=data.get('cookie')
+ cookie_name=data.get('cookieName')
+ origin=data.get('origin')
+ expires=data.get('expires')
+ ttl_seconds=data.get('ttlSeconds')
+ if not (
+  isinstance(cookie,str) and cookie
+  and isinstance(cookie_name,str) and cookie_name
+  and isinstance(origin,str) and origin.startswith('https://')
+  and isinstance(expires,int) and not isinstance(expires,bool) and expires>0
+  and isinstance(ttl_seconds,int) and not isinstance(ttl_seconds,bool) and 30<=ttl_seconds<=300
+ ):
+  stop('unexpected broker response')
+ return {
+  'cookie':cookie,
+  'cookieName':cookie_name,
+  'origin':origin,
+  'expires':expires,
+  'ttlSeconds':ttl_seconds,
+ }
+def _stop_readonly_http(status):
+ if status==403:stop('target denied')
+ if status==429:stop('rate limited')
+ stop('broker HTTP '+str(status))
+def mint_readonly_session(target_id,ttl=None):
+ if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}',target_id):stop('invalid readonly-session target')
+ hdrs={'X-Operation':'readonly-session','X-Target':target_id}
+ if ttl is not None:
+  if not (30<=ttl<=300):stop('ttl must be between 30 and 300 seconds')
+  hdrs['X-TTL']=str(ttl)
+ sock_path=os.getenv('AGENTOPS_BROKER_SOCK','/run/agentops-broker/proxy.sock')
+ if sock_path and os.path.exists(sock_path):
+  import http.client,socket
+  class UnixHTTP(http.client.HTTPConnection):
+   def connect(self):
+    self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+    self.sock.settimeout(35)
+    self.sock.connect(sock_path)
+  conn=None
+  try:
+   conn=UnixHTTP('localhost',timeout=35)
+   conn.request('POST','/v1/token',body=b'',headers=hdrs)
+   r=conn.getresponse()
+   raw=r.read()
+   status=r.status
+  except (OSError,http.client.HTTPException):stop('broker unavailable')
+  finally:
+   if conn is not None:
+    try:conn.close()
+    except OSError:pass
+  if status!=200:_stop_readonly_http(status)
+  return _parse_readonly_response(raw)
+ try:
+  url=(root/'url').read_text().strip()
+  device_tok=(root/'device').read_text().strip()
+ except OSError:stop('broker unavailable')
+ if not re.fullmatch(r'https://agentops-builder\.[\w-]+\.workers\.dev/v1/token',url):stop('invalid endpoint')
+ req=u.Request(url,headers={'User-Agent':'AgentOps-Builder/1.0','Authorization':'Bearer '+device_tok,**hdrs},method='POST',data=b'')
+ import http.client
+ try:
+  with u.build_opener(LocalOnly).open(req,timeout=35) as r:
+   raw=r.read()
+ except err.HTTPError as e:_stop_readonly_http(e.code)
+ except (err.URLError,OSError,http.client.HTTPException):stop('broker unavailable')
+ return _parse_readonly_response(raw)
+def readonly_session_cmd(argv):
+ import argparse
+ p=argparse.ArgumentParser(prog='agentops-builder readonly-session',allow_abbrev=False)
+ p.add_argument('target')
+ p.add_argument('--ttl',type=int,default=None)
+ p.add_argument('--json',action='store_true',dest='as_json')
+ a=p.parse_args(argv)
+ data=mint_readonly_session(a.target.strip(),ttl=a.ttl)
+ if a.as_json:
+  print(json.dumps(data,separators=(',',':')))
+ else:
+  print(data['cookie'])
 def relay_ops(argv):
  import argparse
  p=argparse.ArgumentParser(prog='agentops-builder ops',allow_abbrev=False)
@@ -266,6 +350,8 @@ elif args==['get']:
   print('username=x-access-token\npassword='+mint(fields['path'],op,target)['token'])
 elif args and args[0]=='ops':
  relay_ops(args[1:])
+elif args and args[0]=='readonly-session':
+ readonly_session_cmd(args[1:])
 elif args and args[0]=='check':
  name=repo(args[1]) if len(args)>1 else current()
  op=args[2] if len(args)>2 else 'read'
