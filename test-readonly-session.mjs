@@ -230,13 +230,21 @@ const server = http.createServer(async (req, res) => {
 })
 await new Promise((resolve) => server.listen(sockPath, resolve))
 try {
-  const { stdout: rawOut, stderr: rawErr } = await execFileAsync(
-    'python3',
-    [path.resolve('./client'), 'readonly-session', targetId, '--ttl', '120'],
-    { env: { ...process.env, AGENTOPS_BROKER_SOCK: sockPath }, encoding: 'utf8' },
-  )
+  let rawOut = ''
+  let rawErr = ''
+  try {
+    const res = await execFileAsync(
+      'python3',
+      [path.resolve('./client'), 'readonly-session', targetId, '--ttl', '120'],
+      { env: { ...process.env, AGENTOPS_BROKER_SOCK: sockPath }, encoding: 'utf8' },
+    )
+    rawOut = res.stdout
+    rawErr = res.stderr
+  } catch {
+    assert.fail('CLI readonly-session exited non-zero on valid request')
+  }
   const stdout = rawOut.trim()
-  assert.equal(rawErr, '')
+  assert.ok(rawErr === '', 'CLI stderr must be empty on success')
   assert.ok(/^__readonly_verify=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(stdout), 'CLI stdout must be a single cookie token')
   assert.ok(!stdout.includes('\n'), 'CLI stdout must be single-line')
 
