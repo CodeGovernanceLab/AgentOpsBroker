@@ -273,4 +273,23 @@ try {
   fs.rmSync(tmpDir, { recursive: true, force: true })
 }
 
+// 8. Revocable non-expiring device token (expires: null) and pin-only evidenceMaxAgeDays: null
+resetReadonlyMintBuckets()
+const nonExpiringRes = await callBroker(makeEnv({
+  deviceOverrides: { expires: null },
+  targetOverrides: {
+    evidenceMaxAgeDays: null,
+    writeGuardEvidence: makeEvidence({ checked_at: '2025-01-01T00:00:00Z' }),
+  },
+}))
+assert.equal(nonExpiringRes.status, 200, 'expires: null and evidenceMaxAgeDays: null should be accepted')
+
+resetReadonlyMintBuckets()
+const missingExpiresRes = await callBroker(makeEnv({ deviceOverrides: { expires: undefined } }))
+assert.equal(missingExpiresRes.status, 401, 'omitted expires must fail closed')
+
+resetReadonlyMintBuckets()
+const invalidMaxAgeRes = await callBroker(makeEnv({ targetOverrides: { evidenceMaxAgeDays: 0 } }))
+assert.equal(invalidMaxAgeRes.status, 403, 'invalid evidenceMaxAgeDays must fail closed')
+
 console.log('Readonly-session broker and CLI checks passed')

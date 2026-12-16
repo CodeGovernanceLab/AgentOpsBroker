@@ -18,8 +18,11 @@ from the broker Worker.
   targets. `readonly-session` is separated from write-capable roles: it requires
   the dedicated `verifier` role (`readonlyTargets` only, zero write/relay/ops
   grants) granted as a separate device capability, verifiable write-guard `403`
-  evidence not older than 30 days, and a per-device mint cap (`<= 12` per hour).
-  Each device token's `expires` timestamp bounds total exposure.
+  evidence (default 30-day max age, or `evidenceMaxAgeDays: null` to pin
+  verification to target `head_sha` changes without calendar expiry), and a
+  per-device mint cap (`<= 12` per hour). Each device token supports either a
+  Unix epoch `expires` timestamp or `expires: null` for revocable long-lived
+  workstations (revoked immediately by removing the device hash from policy).
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
   (supports `gh` wrapping, `check <owner/repo> [scope]`, allowlisted
   `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, and
