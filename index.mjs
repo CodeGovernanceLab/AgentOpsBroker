@@ -53,9 +53,25 @@ function isPureVerifierRole(roleObj) {
   return Array.isArray(roleObj.readonlyTargets) && roleObj.readonlyTargets.every((t) => typeof t === 'string' && TARGET_ID_RE.test(t))
 }
 
+function isDeviceActive(device, nowSec = Date.now() / 1000) {
+  if (!device || !device.label) return false
+  if (device.expires === null) return true
+  return typeof device.expires === 'number' && Number.isFinite(device.expires) && nowSec < device.expires
+}
+
 function validateWriteGuardEvidence(cfg, nowMs = Date.now()) {
   if (cfg.getOnlyEnforced !== true || cfg.writeGuardVerified !== true) return { ok: false, reason: 'policy-guard' }
   if (typeof cfg.writeGuardPath !== 'string' || !cfg.writeGuardPath.startsWith('/')) return { ok: false, reason: 'policy-guard' }
+  let maxAgeMs = READONLY_EVIDENCE_MAX_AGE_MS
+  if (Object.hasOwn(cfg, 'evidenceMaxAgeDays')) {
+    if (cfg.evidenceMaxAgeDays === null) {
+      maxAgeMs = null
+    } else if (Number.isSafeInteger(cfg.evidenceMaxAgeDays) && cfg.evidenceMaxAgeDays >= 1 && cfg.evidenceMaxAgeDays <= 3650) {
+      maxAgeMs = cfg.evidenceMaxAgeDays * 24 * 60 * 60 * 1000
+    } else {
+      return { ok: false, reason: 'policy-guard' }
+    }
+  }
   const ev = cfg.writeGuardEvidence
   if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return { ok: false, reason: 'evidence-invalid' }
   if (typeof ev.workflow !== 'string' || !AUDIT_WORKFLOW_RE.test(ev.workflow)) return { ok: false, reason: 'evidence-invalid' }
@@ -67,7 +83,7 @@ function validateWriteGuardEvidence(cfg, nowMs = Date.now()) {
   const checkedMs = Date.parse(ev.checked_at)
   if (!Number.isFinite(checkedMs)) return { ok: false, reason: 'evidence-invalid' }
   if (checkedMs > nowMs + READONLY_FUTURE_SKEW_MS) return { ok: false, reason: 'evidence-invalid' }
-  if (nowMs - checkedMs > READONLY_EVIDENCE_MAX_AGE_MS) return { ok: false, reason: 'evidence-stale' }
+  if (maxAgeMs !== null && nowMs - checkedMs > maxAgeMs) return { ok: false, reason: 'evidence-stale' }
   return { ok: true, reason: null }
 }
 
@@ -281,7 +297,7 @@ export default {
    const policy=JSON.parse(env.POLICY)
    if(!Object.hasOwn(policy.devices,id)) return reply(401)
    const device=policy.devices[id]
-   if (!device.label || !(Date.now()/1000 < device.expires)) return reply(401)
+   if (!isDeviceActive(device)) return reply(401)
    label=device.label
    if(!(await env.LIMIT.limit({key:label})).success) return result(429)
    const role=policy.roles?.[device.role]
