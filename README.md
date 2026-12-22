@@ -23,11 +23,19 @@ from the broker Worker.
   per-device mint cap (`<= 12` per hour). Each device token supports either a
   Unix epoch `expires` timestamp or `expires: null` for revocable long-lived
   workstations (revoked immediately by removing the device hash from policy).
+  Sites can instead verify `ed1.` tokens with a public key: the Worker signs with
+  one Ed25519 key (`READONLY_SIGNING_KEY`) and reads these sites from
+  `READONLY_TARGETS` (`{"<target>":{"origin","ttl","data"}}`). A verifier device may
+  request any target listed there. The token names its key id, so a site can accept
+  two public keys during rotation.
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
   (supports `gh` wrapping, `check <owner/repo> [scope]`, allowlisted
   `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, and
   `readonly-session <target>` which prints the ephemeral cookie to stdout only
-  for piping into a local Playwright session).
+  for piping into a local Playwright session). Prefer
+  `readonly-session <target> --exec <command>`: it prints nothing and passes the
+  session in `READONLY_VERIFY_ORIGIN`, `READONLY_VERIFY_COOKIE_NAME` and
+  `READONLY_VERIFY_COOKIE`.
   Reads optional relay-only repositories from `AGENTOPS_BROKER_RELAY_REPOS` or
   `~/.config/agentops/broker/relay-repos` (one `owner/repo` per line).
 - `policy/policy.example.json` — schema example for the Worker `POLICY` secret.

@@ -12,6 +12,8 @@ const TARGET_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const COOKIE_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/
 const SECRET_ENV_RE = /^READONLY_VERIFY_SECRET_[A-Z0-9_]+$/
 const AUDIT_WORKFLOW_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/\.github\/workflows\/(?:live-readonly-verify|live-ui-audit)\.ya?ml$/
+const KEY_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/
+const READONLY_DATA_CLASSES = new Set(['public', 'internal', 'personal'])
 const SHA40_RE = /^[0-9a-f]{40}$/
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/
 
@@ -101,6 +103,36 @@ async function signReadonlySession(secret, origin, ttlSeconds, nowSec = Math.flo
   return { token: `${body}.${sig}`, exp: payload.exp, iat: payload.iat }
 }
 
+// Sites that verify with a public key are listed in READONLY_TARGETS, outside the
+// size-limited POLICY secret: {"<target>":{"origin":"https://...","ttl":300,"data":"personal"}}.
+// Write-guard evidence for them is verified in the records repository before deploy.
+function publicKeyTarget(env, targetId) {
+  let catalog
+  try {
+    catalog = JSON.parse(env?.READONLY_TARGETS || '{}')
+  } catch {
+    return { invalid: true }
+  }
+  if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog) || !Object.hasOwn(catalog, targetId)) return null
+  const cfg = catalog[targetId]
+  const origin = validHttpsOrigin(cfg?.origin)
+  const ttlOk = Number.isSafeInteger(cfg?.ttl) && cfg.ttl >= READONLY_MIN_TTL && cfg.ttl <= READONLY_MAX_TTL
+  if (!origin || !ttlOk || !READONLY_DATA_CLASSES.has(cfg.data)) return { invalid: true }
+  return { origin, maxTtl: cfg.ttl, data: cfg.data }
+}
+
+// READONLY_SIGNING_KEY: {"kid":"...","pkcs8":"<base64 Ed25519 private key>"}. Sites hold the
+// public key only. The prefix is signed and keeps these tokens apart from HMAC ones.
+async function signEd25519Session(env, origin, ttlSeconds, nowSec = Math.floor(Date.now() / 1000)) {
+  const { kid, pkcs8 } = JSON.parse(env.READONLY_SIGNING_KEY)
+  if (typeof kid !== 'string' || !KEY_ID_RE.test(kid)) throw Error('signing-key')
+  const der = Uint8Array.from(atob(pkcs8), (c) => c.charCodeAt(0))
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign'])
+  const exp = nowSec + ttlSeconds
+  const signed = `ed1.${json64({ aud: origin, exp, iat: nowSec, iss: 'agentops-broker', kid, role: 'readonly_verify' })}`
+  return { token: `${signed}.${b64(await crypto.subtle.sign('Ed25519', key, enc.encode(signed)))}`, exp }
+}
+
 function resolveReadonlySecret(env, targetId, secretEnv) {
   if (typeof secretEnv === 'string' && SECRET_ENV_RE.test(secretEnv)) {
     const direct = String(env?.[secretEnv] || '').trim()
@@ -136,21 +168,26 @@ async function handleReadonlySession(req, env, policy, device, label) {
     logAudit(403, { target: 'invalid' })
     return reply(403)
   }
+  const siteKey = publicKeyTarget(env, targetId)
+  if (siteKey?.invalid) {
+    logAudit(403, { target: targetId, reason: 'catalog-invalid' })
+    return reply(403)
+  }
   const allowedTargets = verifierRole.readonlyTargets
   const catalog = policy.readonlyTargets
-  if (!allowedTargets.includes(targetId) || !catalog || typeof catalog !== 'object' || !Object.hasOwn(catalog, targetId)) {
+  if (!siteKey && (!allowedTargets.includes(targetId) || !catalog || typeof catalog !== 'object' || !Object.hasOwn(catalog, targetId))) {
     logAudit(403, { target: targetId })
     return reply(403)
   }
-  const cfg = catalog[targetId]
+  const cfg = siteKey || catalog[targetId]
   if (!cfg || typeof cfg !== 'object') {
     logAudit(403, { target: targetId })
     return reply(403)
   }
   const origin = validHttpsOrigin(cfg.origin)
   const cookieName = String(cfg.cookieName || '__readonly_verify').trim()
-  const maxTtl = cfg.maxTtlSeconds
-  const evidenceCheck = validateWriteGuardEvidence(cfg)
+  const maxTtl = siteKey ? siteKey.maxTtl : cfg.maxTtlSeconds
+  const evidenceCheck = siteKey ? { ok: true, reason: null } : validateWriteGuardEvidence(cfg)
   if (
     !origin
     || !COOKIE_NAME_RE.test(cookieName)
@@ -175,7 +212,7 @@ async function handleReadonlySession(req, env, policy, device, label) {
     logAudit(403, { target: targetId, reason: 'ttl-out-of-bounds' })
     return reply(403)
   }
-  const secret = resolveReadonlySecret(env, targetId, cfg.secretEnv)
+  const secret = siteKey ? env.READONLY_SIGNING_KEY : resolveReadonlySecret(env, targetId, cfg.secretEnv)
   if (!secret) {
     logAudit(403, { target: targetId, reason: 'secret-unconfigured' })
     return reply(403)
@@ -188,7 +225,14 @@ async function handleReadonlySession(req, env, policy, device, label) {
     logAudit(429, { target: targetId, reason: 'rate-limit' })
     return reply(429)
   }
-  const { token, exp } = await signReadonlySession(secret, origin, requestedTtl)
+  let signed
+  try {
+    signed = siteKey ? await signEd25519Session(env, origin, requestedTtl) : await signReadonlySession(secret, origin, requestedTtl)
+  } catch {
+    logAudit(403, { target: targetId, reason: 'signing-key-invalid' })
+    return reply(403)
+  }
+  const { token, exp } = signed
   logAudit(200, { target: targetId, expires: exp, ttlSeconds: requestedTtl })
   return reply(200, {
     scope: 'readonly-session',

@@ -1,6 +1,6 @@
 import w, { resetReadonlyMintBuckets } from './index.mjs'
 import assert from 'node:assert/strict'
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, generateKeyPairSync, randomBytes, timingSafeEqual, verify } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import fs from 'node:fs'
@@ -248,6 +248,16 @@ try {
   assert.ok(/^__readonly_verify=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(stdout), 'CLI stdout must be a single cookie token')
   assert.ok(!stdout.includes('\n'), 'CLI stdout must be single-line')
 
+  // --exec hands the session to a command through its environment and prints nothing itself.
+  const execRun = await execFileAsync(
+    'python3',
+    [path.resolve('./client'), 'readonly-session', targetId, '--exec', process.execPath, '-e',
+      "const e=process.env;console.log(e.READONLY_VERIFY_ORIGIN, e.READONLY_VERIFY_COOKIE_NAME, e.READONLY_VERIFY_COOKIE.startsWith(e.READONLY_VERIFY_COOKIE_NAME+'='))"],
+    { env: { ...process.env, AGENTOPS_BROKER_SOCK: sockPath }, encoding: 'utf8' },
+  )
+  assert.equal(execRun.stdout.trim(), `${origin} __readonly_verify true`)
+  assert.equal(execRun.stderr, '')
+
   for (const mode of ['bad-json', 'missing-fields', 'http-500', 'http-429']) {
     mockMode = mode
     for (const extraArgs of [[], ['--json']]) {
@@ -291,5 +301,39 @@ assert.equal(missingExpiresRes.status, 401, 'omitted expires must fail closed')
 resetReadonlyMintBuckets()
 const invalidMaxAgeRes = await callBroker(makeEnv({ targetOverrides: { evidenceMaxAgeDays: 0 } }))
 assert.equal(invalidMaxAgeRes.status, 403, 'invalid evidenceMaxAgeDays must fail closed')
+
+// 9. Public-key sites: Ed25519 token bound to one origin, separate catalog, fail closed.
+resetReadonlyMintBuckets()
+const pair = generateKeyPairSync('ed25519')
+const signingKey = JSON.stringify({ kid: 'k1', pkcs8: pair.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64') })
+const siteOrigin = 'https://photos.example.com'
+const site = { origin: siteOrigin, ttl: 240, data: 'personal' }
+const siteCall = (extraEnv = {}, headers = {}, rest = {}) => callBroker(
+  makeEnv({ ...rest, extraEnv: { READONLY_SIGNING_KEY: signingKey, READONLY_TARGETS: JSON.stringify({ 'pb-photos': site }), ...extraEnv } }),
+  { 'X-Target': 'pb-photos', ...headers },
+)
+const siteRes = await siteCall()
+assert.equal(siteRes.status, 200)
+const siteData = await siteRes.json()
+assert.equal(siteData.origin, siteOrigin)
+assert.equal(siteData.ttlSeconds, 240)
+const [prefix, siteBody, siteSig, ...restParts] = siteData.token.split('.')
+assert.deepEqual([prefix, restParts.length], ['ed1', 0])
+assert.ok(verify(null, Buffer.from(`ed1.${siteBody}`), pair.publicKey, Buffer.from(siteSig, 'base64url')), 'Ed25519 signature must cover the prefix')
+const siteClaims = JSON.parse(Buffer.from(siteBody, 'base64url').toString('utf8'))
+assert.deepEqual({ ...siteClaims, iat: 0, exp: siteClaims.exp - siteClaims.iat }, { aud: siteOrigin, exp: 240, iat: 0, iss: 'agentops-broker', kid: 'k1', role: 'readonly_verify' })
+
+assert.equal((await siteCall({}, { 'X-TTL': '241' })).status, 403, 'site lifetime limit applies')
+assert.equal((await siteCall({}, { 'X-Target': 'pb-other' })).status, 403)
+assert.equal((await siteCall({}, {}, { deviceOverrides: { verifier: false } })).status, 403, 'verifier capability still required')
+assert.equal((await siteCall({ READONLY_SIGNING_KEY: undefined })).status, 403)
+for (const bad of ['{broken', JSON.stringify({ kid: 'BAD KID', pkcs8: 'AAAA' }), JSON.stringify({ kid: 'k1', pkcs8: 'AAAA' })]) {
+  assert.equal((await siteCall({ READONLY_SIGNING_KEY: bad })).status, 403)
+}
+for (const bad of [{ origin: 'http://photos.example.com' }, { ttl: 301 }, { ttl: '240' }, { data: undefined }, { data: 'other' }]) {
+  assert.equal((await siteCall({ READONLY_TARGETS: JSON.stringify({ 'pb-photos': { ...site, ...bad } }) })).status, 403)
+}
+assert.equal((await siteCall({ READONLY_TARGETS: '{broken' })).status, 403)
+assert.equal((await callBroker(makeEnv({ extraEnv: { READONLY_TARGETS: JSON.stringify({ 'pb-photos': site }) } }))).status, 200, 'HMAC targets keep working')
 
 console.log('Readonly-session broker and CLI checks passed')
