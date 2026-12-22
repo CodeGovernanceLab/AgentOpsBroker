@@ -232,8 +232,17 @@ def readonly_session_cmd(argv):
  p.add_argument('target')
  p.add_argument('--ttl',type=int,default=None)
  p.add_argument('--json',action='store_true',dest='as_json')
+ # Everything after --exec is a command that receives the session in its environment.
+ command=None
+ if '--exec' in argv:
+  at=argv.index('--exec')
+  argv,command=argv[:at],argv[at+1:]
+  if not command:p.error('--exec needs a command')
+  if not shutil.which(command[0]):stop('command not found')
  a=p.parse_args(argv)
  data=mint_readonly_session(a.target.strip(),ttl=a.ttl)
+ if command:
+  os.execvpe(command[0],command,{**os.environ,'READONLY_VERIFY_ORIGIN':data['origin'],'READONLY_VERIFY_COOKIE_NAME':data['cookieName'],'READONLY_VERIFY_COOKIE':data['cookie']})
  if a.as_json:
   print(json.dumps(data,separators=(',',':')))
  else:
