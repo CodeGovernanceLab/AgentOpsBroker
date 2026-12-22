@@ -247,6 +247,26 @@ def readonly_session_cmd(argv):
   print(json.dumps(data,separators=(',',':')))
  else:
   print(data['cookie'])
+def ops_answer(name,number,wait):
+ # The coordinator answers in the request issue. Poll it, so a refusal is not mistaken for success.
+ import time
+ tok=mint(name)['token']
+ req=u.Request(f'https://api.github.com/repos/{name}/issues/{number}/comments?per_page=30',headers={'User-Agent':'AgentOps-Builder/1.0','Authorization':'Bearer '+tok,'Accept':'application/vnd.github+json'})
+ end=time.monotonic()+wait
+ while True:
+  try:
+   with u.build_opener(LocalOnly).open(req,timeout=20) as r:rows=json.load(r)
+  except err.HTTPError as e:
+   if e.code in (401,403,404):return None
+   rows=[]
+  except (OSError,ValueError):rows=[]
+  for row in rows:
+   who=row.get('user') or {}
+   body=str(row.get('body') or '')
+   if who.get('type')=='Bot' and who.get('login')=='agentops-coordinator[bot]' and body.startswith('Autoland:'):
+    return [l[2:] for l in body.splitlines() if l.startswith('- ')]
+  if time.monotonic()>=end:return []
+  time.sleep(min(5,max(0.1,end-time.monotonic())))
 def relay_ops(argv):
  import argparse
  p=argparse.ArgumentParser(prog='agentops-builder ops',allow_abbrev=False)
@@ -254,6 +274,7 @@ def relay_ops(argv):
  p.add_argument('workflow')
  p.add_argument('-R','--repo')
  p.add_argument('-m','--note',default='')
+ p.add_argument('--wait',type=int,default=120,metavar='SECONDS',help='wait for the answer; 0 returns at once')
  a=p.parse_args(argv)
  name=repo(a.repo) if a.repo else (repo(os.environ['GH_REPO']) if os.getenv('GH_REPO') else current())
  wf=a.workflow.strip()
@@ -264,7 +285,13 @@ def relay_ops(argv):
  if note:data['note']=note
  res=mint(name,'relay-ops',payload=json.dumps(data).encode(),extra={'Content-Type':'application/json'})
  if res.get('revoked') is not True or not isinstance(res.get('number'),int):stop('unconfirmed; check repository issues')
- print('https://github.com/'+name+'/issues/'+str(res['number']))
+ print('https://github.com/'+name+'/issues/'+str(res['number']),flush=True)
+ if a.wait<=0:return
+ lines=ops_answer(name,res['number'],min(a.wait,600))
+ if lines is None:return print('answer not readable with this token; check the issue')
+ if not lines:stop('no answer yet; check the issue before retrying')
+ print('\n'.join(lines))
+ if not all(l.endswith(': done') for l in lines):stop('request not carried out')
 def select_repo(argv):
  selected=None
  for i,a in enumerate(argv):
