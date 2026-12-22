@@ -336,4 +336,7 @@ for (const bad of [{ origin: 'http://photos.example.com' }, { ttl: 301 }, { ttl:
 assert.equal((await siteCall({ READONLY_TARGETS: '{broken' })).status, 403)
 assert.equal((await callBroker(makeEnv({ extraEnv: { READONLY_TARGETS: JSON.stringify({ 'pb-photos': site }) } }))).status, 200, 'HMAC targets keep working')
 
+// 10. `ops run` waits for the coordinator's answer.
+await execFileAsync('python3', [path.resolve('./test_client_ops.py')], { encoding: 'utf8' })
+
 console.log('Readonly-session broker and CLI checks passed')

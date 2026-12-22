@@ -30,7 +30,9 @@ from the broker Worker.
   two public keys during rotation.
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
   (supports `gh` wrapping, `check <owner/repo> [scope]`, allowlisted
-  `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, and
+  `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, which
+  waits up to `--wait` seconds (120) for the coordinator's answer and exits
+  non-zero when the request is refused, and
   `readonly-session <target>` which prints the ephemeral cookie to stdout only
   for piping into a local Playwright session). Prefer
   `readonly-session <target> --exec <command>`: it prints nothing and passes the
