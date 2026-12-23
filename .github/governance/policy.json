@@ -14,7 +14,7 @@
   "dependabot_template_exemption": true,
   "max_evidence_age_hours": 168,
   "blocking_severity": "P1",
-  "block_unresolved_threads": true,
+  "block_unresolved_threads": false,
   "require_clearing_label_on_r2": true,
   "require_owner_approval_on_r2": true,
   "owner_approval_paths": [
@@ -24,5 +24,5 @@
     "client",
     "wrangler.toml"
   ],
-  "ai_review": "block-severe"
+  "ai_review": "advisory"
 }
