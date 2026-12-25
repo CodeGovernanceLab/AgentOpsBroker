@@ -3,8 +3,7 @@ name: Deploy broker worker
 # Deploys the AgentOpsBroker Cloudflare Worker (`agentops-builder`) from main.
 # Worker code changes reach main only through an Owner-approved pull request.
 # Existing Worker secrets (APP_ID, SIGNING_KEY, POLICY) are preserved by
-# `wrangler deploy`; private POLICY updates are deployed from the owner's
-# private records repository.
+# `wrangler deploy`; private POLICY updates are deployed by deploy-policy.yml.
 on:
   push:
     branches: [main]

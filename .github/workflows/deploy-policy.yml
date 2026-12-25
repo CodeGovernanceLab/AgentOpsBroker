@@ -1,0 +1,49 @@
+name: Deploy broker policy
+
+# Uploads the private device policy, repository ids and read-only targets to the
+# `agentops-builder` Worker. deploy/records.py refuses a payload the Owner did not
+# approve. Start it after such a change merged; the Owner confirms each run in the
+# `broker-policy` environment. Starting it again changes nothing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: broker-policy-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy broker policy
+    if: github.repository == 'CodeGovernanceLab/AgentOpsBroker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: broker-policy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the approved payload
+        env:
+          RECORDS_REPOSITORY: ${{ secrets.RECORDS_REPOSITORY }}
+          RECORDS_READ_TOKEN: ${{ secrets.RECORDS_READ_TOKEN }}
+        run: python3 -I deploy/records.py broker "$RUNNER_TEMP/payload"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Upload the Worker secrets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?}" "${CLOUDFLARE_ACCOUNT_ID:?}"
+          for name in POLICY REPO_IDS READONLY_TARGETS; do
+            deploy/quiet.sh "$name" npx --yes --package wrangler@4.167.0 -- \
+              wrangler secret put "$name" --name agentops-builder < "$RUNNER_TEMP/payload/$name"
+          done
+      - name: Remove the payload
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/payload"

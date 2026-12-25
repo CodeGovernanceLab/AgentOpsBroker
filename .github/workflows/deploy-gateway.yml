@@ -1,0 +1,106 @@
+name: Deploy AI gateway
+
+# Builds the approved AiTaskService commit with the private callers and deploys it.
+# deploy/records.py refuses a release the Owner did not approve, and the Owner confirms
+# each run in the `gateway-production` environment. A deployment keeps the
+# keys that are already in the Worker. To rotate keys, put the new values in the
+# `gateway-production` environment and start this with `rotate_keys`.
+on:
+  workflow_dispatch:
+    inputs:
+      rotate_keys:
+        description: Also upload the vendor and signing keys that are set in the environment
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy AI gateway
+    if: github.repository == 'CodeGovernanceLab/AgentOpsBroker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: gateway-production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the approved release and callers
+        env:
+          RECORDS_REPOSITORY: ${{ secrets.RECORDS_REPOSITORY }}
+          RECORDS_READ_TOKEN: ${{ secrets.RECORDS_READ_TOKEN }}
+        run: python3 -I deploy/records.py gateway "$RUNNER_TEMP/payload"
+      - name: Check out the released AiTaskService commit
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          sha="$(cat "$RUNNER_TEMP/payload/release_sha")"
+          git clone -q --filter=blob:none --no-checkout https://github.com/CodeGovernanceLab/AiTaskService.git "$RUNNER_TEMP/ats"
+          git -C "$RUNNER_TEMP/ats" merge-base --is-ancestor "$sha" origin/main || { echo "::error::the release is not on AiTaskService main"; exit 1; }
+          git -C "$RUNNER_TEMP/ats" checkout -q --detach "$sha"
+          echo "AiTaskService $sha"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Add the private callers, test and build
+        env:
+          GATEWAY_WORKER_NAME: ${{ secrets.GATEWAY_WORKER_NAME }}
+          GATEWAY_ACTIVE_KID: ${{ secrets.GATEWAY_ACTIVE_KID }}
+        run: |
+          set -euo pipefail
+          quiet="$PWD/deploy/quiet.sh"
+          python3 -I deploy/gateway.py config "$RUNNER_TEMP/ats" "$RUNNER_TEMP/payload/callers.json"
+          cd "$RUNNER_TEMP/ats"
+          "$quiet" "Install" npm ci --ignore-scripts --no-audit --no-fund
+          "$quiet" "Gateway tests" node --test test/gateway.mjs test/gateway-scenarios.mjs
+          "$quiet" "Build" node scripts/build.mjs
+      - name: Deploy the Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?}" "${CLOUDFLARE_ACCOUNT_ID:?}"
+          quiet="$PWD/deploy/quiet.sh"
+          cd "$RUNNER_TEMP/ats"
+          "$quiet" "Deployment" npx --yes --package wrangler@4.167.0 -- wrangler deploy --config wrangler.gateway.json
+      - name: Upload new keys
+        if: inputs.rotate_keys
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GATEWAY_SIGNING_KEYS: ${{ secrets.GATEWAY_SIGNING_KEYS }}
+          GATEWAY_ACTIVE_KID: ${{ secrets.GATEWAY_ACTIVE_KID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keys="$(mktemp)"
+          trap 'rm -f "$keys"' EXIT
+          python3 -I deploy/gateway.py secrets > "$keys"
+          unset ANTHROPIC_API_KEY GEMINI_API_KEY OPENAI_API_KEY OPENCODE_API_KEY DEEPSEEK_API_KEY GATEWAY_SIGNING_KEYS
+          quiet="$PWD/deploy/quiet.sh"
+          cd "$RUNNER_TEMP/ats"
+          "$quiet" "Key upload" npx --yes --package wrangler@4.167.0 -- wrangler secret bulk --config wrangler.gateway.json < "$keys"
+      - name: Check that an anonymous request gets 401
+        env:
+          AI_GATEWAY_URL: ${{ secrets.AI_GATEWAY_URL }}
+        run: |
+          set -euo pipefail
+          [[ "$AI_GATEWAY_URL" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || { echo "::error::AI_GATEWAY_URL must be an HTTPS origin"; exit 1; }
+          status="$(curl --silent --max-time 30 --output /dev/null --write-out '%{http_code}' "${AI_GATEWAY_URL%/}/v1/quota" || true)"
+          [[ "$status" == 401 ]] || { echo "::error::expected HTTP 401, got $status"; exit 1; }
+      - name: Remove the payload
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/payload" "$RUNNER_TEMP/ats"

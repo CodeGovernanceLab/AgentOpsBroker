@@ -42,21 +42,51 @@ from the broker Worker.
   `~/.config/agentops/broker/relay-repos` (one `owner/repo` per line).
 - `policy/policy.example.json` — schema example for the Worker `POLICY` secret.
   Real device and repository policies stay in the owner's private records
-  repository and are synced via its protected GitHub Actions policy-deploy
-  workflow (`broker-production` environment with a single-account Cloudflare
-  Account API Token; manual `wrangler secret put POLICY` is break-glass only).
+  repository; `deploy-policy.yml` uploads them (see [Deployments](#deployments)).
+  Manual `wrangler secret put POLICY` is break-glass only.
 - `vps-proxy/` — credential-isolated Linux Unix-socket proxy
   (`agentops-broker-proxy.py`), hardened `systemd` unit
   (`agentops-broker-proxy.service`), install/upgrade guide, and header-parity
   tests (`test_proxy_headers.py`) ensuring every header sent by `client` and
   read by `index.mjs` is allowlisted.
+- `deploy/` — checks and helpers for the deployments below.
 - `tests.mjs`, `test-*.mjs` — offline unit tests.
 - `.github/workflows/broker-deploy.yml` — deploys Worker code on Owner-approved merges to `main` via the `broker-production` environment (`CLOUDFLARE_API_TOKEN` Account API Token, `CLOUDFLARE_ACCOUNT_ID`), preserving existing Worker secrets.
+
+## Deployments
+
+The private records repository has no branch protection on its plan, so the
+deployments that need its data run from this protected repository.
+
+| Workflow | Environment | What it does |
+| --- | --- | --- |
+| `broker-deploy.yml` | `broker-production` | Worker code, on merge |
+| `deploy-policy.yml` | `broker-policy` | device policy, repository ids and read-only targets |
+| `rotate-readonly-key.yml` | `broker-policy` | a new read-only signing key |
+| `deploy-gateway.yml` | `gateway-production` | the approved AiTaskService release with the private callers |
+
+`deploy/records.py` reads named JSON files from the private repository and runs none of
+its code. It refuses a payload unless every change since a fixed baseline came from a
+pull request that the Owner approved after its last push, and unless `main` was never
+rewritten. Move the baseline forward only to a commit that was deployed.
+
+`broker-policy` and `gateway-production` accept only `main` and need the Owner's review
+for each run. Logs are public: names that must stay private are environment secrets, and
+`deploy/quiet.sh` hides command output.
+
+| Environment secret | `broker-policy` | `gateway-production` |
+| --- | --- | --- |
+| `RECORDS_REPOSITORY` (`owner/name`) | yes | yes |
+| `RECORDS_READ_TOKEN`, a fine-grained token for that repository only: contents, issues and pull requests, read | yes | yes |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | yes | yes |
+| `GATEWAY_WORKER_NAME`, `GATEWAY_ACTIVE_KID`, `AI_GATEWAY_URL` | no | yes |
+| vendor keys, `GATEWAY_SIGNING_KEYS` | no | only to rotate them |
 
 ## Local checks
 
 ```sh
 node tests.mjs
+python3 -m unittest discover -s deploy -p 'test_*.py'
 ```
 
 ## License

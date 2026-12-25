@@ -7,6 +7,7 @@
   "r2_paths": [
     ".github/governance/",
     ".github/workflows/",
+    "deploy/",
     "index.mjs",
     "client",
     "wrangler.toml"
@@ -20,6 +21,7 @@
   "owner_approval_paths": [
     ".github/workflows/",
     ".github/governance/",
+    "deploy/",
     "index.mjs",
     "client",
     "wrangler.toml"
