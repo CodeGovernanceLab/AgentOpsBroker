@@ -1,0 +1,6 @@
+{
+  "ops_dispatch": [
+    "deploy-policy.yml",
+    "deploy-gateway.yml"
+  ]
+}
