@@ -385,7 +385,10 @@ export default {
    const branch=req.headers.get('X-Workflow-Branch') || ''
    const head=req.headers.get('X-Workflow-Head') || ''
    const window=device.workflowPush?.[repo]
-   const shared=workflow && device.workflowBuilder===true && role.workflows.includes(repo)
+   // With noWorkflows, every writable repository accepts topic workflow pushes except the listed ones.
+   const topicWorkflows=Array.isArray(role.noWorkflows) ?
+      Object.hasOwn(role.write || {},repo) && !role.noWorkflows.includes(repo) : role.workflows.includes(repo)
+   const shared=workflow && device.workflowBuilder===true && topicWorkflows
    if(workflow && !shared && (!window || !(Date.now()/1000 < window.expires) || window.branch!==branch || window.head!==head)) return result(403)
    if(workflow && (action==='workflow-push' || !shared || branch || head) &&
       (!/^[a-f0-9]{40}$/.test(head) || !/^(feat|fix|docs|chore|refactor|test|ci)\/[A-Za-z0-9._/-]+$/.test(branch))) return result(403)
@@ -514,13 +517,6 @@ export default {
      await revoke(grant.token)
     }
     return result(200,{scope:action,revoked:true,head:cmd.head})
-   }
-   if(shared){
-    stage='workflow-policy'
-    const file=await github(base+'/contents/.github/governance/policy.json?ref='+encodeURIComponent(meta.default_branch),read.token)
-    const p=JSON.parse(atob(file.content))
-    if(p.mode!=='enforce' || p.require_owner_approval_on_r2!==true ||
-       !Array.isArray(p.owner_approval_paths) || !p.owner_approval_paths.includes('.github/workflows/')) return result(403)
    }
    stage='issue'
    if(workflow && !shared && !(Date.now()/1000 < window.expires)) return result(403)

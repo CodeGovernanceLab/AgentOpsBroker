@@ -28,6 +28,10 @@ from the broker Worker.
   `READONLY_TARGETS` (`{"<target>":{"origin","ttl","data"}}`). A verifier device may
   request any target listed there. The token names its key id, so a site can accept
   two public keys during rotation.
+  Workflow pushes go to topic branches only. With `noWorkflows` in a role, every
+  repository in `write` accepts them except the listed ones; without it, only the
+  repositories in `workflows` do. A pushed workflow runs before anyone approves it,
+  so list repositories whose repo-level secrets or runners it could reach.
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
   (supports `gh` wrapping, `check <owner/repo> [scope]`, allowlisted
   `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, which
