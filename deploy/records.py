@@ -164,15 +164,52 @@ def _is_valid_https_origin(origin: Any) -> bool:
         port = parsed.port
     except ValueError:
         return False
-    if parsed.scheme != "https" or not parsed.hostname:
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
         return False
-    if parsed.username is not None or parsed.password is not None:
+    if parsed.path or parsed.query or parsed.fragment:
         return False
-    if parsed.path != "" or parsed.query != "" or parsed.fragment != "":
-        return False
-    if ":" in parsed.netloc and (port is None or not 1 <= port <= 65535):
-        return False
-    return True
+    return ":" not in parsed.netloc or (port is not None and 1 <= port <= 65535)
+
+
+def _validate_devices(devices: Any, roles: dict[str, Any]) -> None:
+    _require(isinstance(devices, dict) and bool(devices), "policy.json")
+    for key_hash, meta in devices.items():
+        valid = (
+            isinstance(key_hash, str)
+            and bool(key_hash.strip())
+            and isinstance(meta, dict)
+            and isinstance(meta.get("label"), str)
+            and bool(meta["label"].strip())
+            and isinstance(meta.get("role"), str)
+            and meta["role"] in roles
+            and "expires" in meta
+            and (meta["expires"] is None or _is_pos_int(meta["expires"]))
+        )
+        _require(valid, "policy.json")
+
+
+def _validate_write_map(dev: dict[str, Any]) -> set[str]:
+    write = dev.get("write")
+    _require(isinstance(write, dict), "policy.json")
+    check_names = dev.get("checkNames")
+    if check_names is not None or write:
+        valid_names = (
+            isinstance(check_names, list)
+            and (bool(check_names) or not write)
+            and all(isinstance(name, str) and bool(name.strip()) for name in check_names)
+        )
+        _require(valid_names, "policy.json")
+    check_count = len(check_names) if isinstance(check_names, list) else 0
+    for repo_name, indices in write.items():
+        valid_entry = (
+            isinstance(repo_name, str)
+            and bool(REPO_RE.fullmatch(repo_name))
+            and isinstance(indices, list)
+            and bool(indices)
+            and all(type(i) is int and 0 <= i < check_count for i in indices)
+        )
+        _require(valid_entry, "policy.json")
+    return set(write.keys())
 
 
 def _validate_broker_policy(policy: Any) -> set[str]:
@@ -184,43 +221,10 @@ def _validate_broker_policy(policy: Any) -> set[str]:
         and all(isinstance(cfg, dict) for cfg in roles.values()),
         "policy.json",
     )
-    devices = policy.get("devices")
-    _require(isinstance(devices, dict) and bool(devices), "policy.json")
-    for key_hash, meta in devices.items():
-        _require(
-            isinstance(key_hash, str)
-            and bool(key_hash.strip())
-            and isinstance(meta, dict)
-            and isinstance(meta.get("label"), str)
-            and bool(meta["label"].strip())
-            and isinstance(meta.get("role"), str)
-            and meta["role"] in roles
-            and "expires" in meta
-            and (meta["expires"] is None or _is_pos_int(meta["expires"])),
-            "policy.json",
-        )
+    _validate_devices(policy.get("devices"), roles)
     dev = roles["developer"]
-    write = dev.get("write")
-    _require(isinstance(write, dict), "policy.json")
-    check_names = dev.get("checkNames")
-    if check_names is not None or write:
-        _require(
-            isinstance(check_names, list)
-            and (bool(check_names) or not write)
-            and all(isinstance(name, str) and bool(name.strip()) for name in check_names),
-            "policy.json",
-        )
-    check_count = len(check_names) if isinstance(check_names, list) else 0
-    for repo_name, indices in write.items():
-        _require(
-            isinstance(repo_name, str)
-            and bool(REPO_RE.fullmatch(repo_name))
-            and isinstance(indices, list)
-            and bool(indices)
-            and all(type(i) is int and 0 <= i < check_count for i in indices),
-            "policy.json",
-        )
-    granted = set(write.keys())
+    write_repos = _validate_write_map(dev)
+    granted = set(write_repos)
     for field in ("workflows", "relay", "opsDispatch"):
         value = dev.get(field)
         if value is not None:
@@ -228,7 +232,7 @@ def _validate_broker_policy(policy: Any) -> set[str]:
             granted.update(value)
     no_workflows = dev.get("noWorkflows")
     if no_workflows is not None:
-        _require(_is_repo_list(no_workflows) and set(no_workflows) <= set(write.keys()), "policy.json")
+        _require(_is_repo_list(no_workflows) and set(no_workflows) <= write_repos, "policy.json")
     return granted
 
 
