@@ -12,10 +12,9 @@ async function run(op='workflow-push',ref=branch,sha=head){
  const req=new Request('https://example.org/v1/token',{method:'POST',headers:{Authorization:'Bearer '+token,'X-Repository':repo,'X-Operation':op,'X-Workflow-Branch':ref,'X-Workflow-Head':sha}})
  return worker.fetch(req,{LIMIT:{limit:async()=>({success:true})},APP_ID:'1',SIGNING_KEY:secret,REPO_IDS:JSON.stringify(mapping),POLICY:JSON.stringify({roles:{developer:{readOwners:[],diagnose:[],workflows:[],...dev}},devices:{[digest]:{role:'developer',...dev}}})})
 }
-let owner=true,revoked=0,removePermission=false,protectedBranch=true
+let revoked=0,removePermission=false,protectedBranch=true
 let returnedId=123,metaId=123,mapping={[repo]:123}
 global.fetch=async(url,opts)=>{
- if(url.includes('/contents/'))return Response.json({content:btoa(JSON.stringify({mode:'enforce',require_owner_approval_on_r2:owner,owner_approval_paths:['.github/workflows/']}))})
  if(url.endsWith('/installation'))return Response.json({account:{login:'demo'},app_id:1,id:2})
  if(url.endsWith('/installation/token')){
   assert.equal(opts.method,'DELETE')
@@ -63,8 +62,25 @@ assert.equal((await run('workflow-push','fix/next','b'.repeat(40))).status,200)
 assert.equal((await run('workflow-push','main')).status,403)
 assert.equal((await run('workflow-push','','')).status,403)
 assert.equal((await run('workflow-check','','')).status,200)
-owner=false
+protectedBranch=false
 assert.equal((await run()).status,403)
+protectedBranch=true
+// noWorkflows replaces the allowlist: writable repositories are open unless listed.
+dev.workflows=[]
+assert.equal((await run()).status,403)
+dev.noWorkflows=[]
+assert.equal((await run()).status,200)
+assert.equal((await run('workflow-push','main')).status,403)
+dev.noWorkflows=[repo]
+assert.equal((await run()).status,403)
+assert.equal((await run('workflow-check','','')).status,403)
+dev.noWorkflows=[]
+dev.write={}
+assert.equal((await run()).status,403)
+dev.write={[repo]:[0,1,2,3]}
+dev.workflowBuilder=false
+assert.equal((await run()).status,403)
+dev.workflowBuilder=true
 assert.equal((await run('push-check')).status,200)
 assert.equal(revoked,3)
 console.log('Workflow grants and revocation checks passed')

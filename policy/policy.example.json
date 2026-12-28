@@ -17,6 +17,7 @@
         "example-org/example-repo": [0]
       },
       "workflows": [],
+      "noWorkflows": ["example-org/example-repo"],
       "opsDispatch": ["example-org/example-repo"],
       "relay": ["example-org/private-records"],
       "checkNames": ["CI"]
