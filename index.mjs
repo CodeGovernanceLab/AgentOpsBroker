@@ -370,7 +370,7 @@ export default {
    const repoId=ids[repo]
    // New repositories in a trusted account can still be read. Existing
    // developer grants, including both relay-only repositories, must be pinned.
-   const registered=relay || Object.hasOwn(role.write || {},repo) || role.workflows.includes(repo) || opsAllowed
+   const registered=relay || Object.hasOwn(role.write || {},repo) || Boolean(role.workflows?.includes(repo)) || opsAllowed
    if((registered || repoId!==undefined) && !(Number.isSafeInteger(repoId) && repoId>0))return result(403)
    const once=action==='relay-approved' || action==='relay-approved-check'
    const permit=once && env.APPROVED_PUSH ? JSON.parse(env.APPROVED_PUSH) : null
@@ -387,7 +387,7 @@ export default {
    const window=device.workflowPush?.[repo]
    // With noWorkflows, every writable repository accepts topic workflow pushes except the listed ones.
    const topicWorkflows=Array.isArray(role.noWorkflows) ?
-      Object.hasOwn(role.write || {},repo) && !role.noWorkflows.includes(repo) : role.workflows.includes(repo)
+      Object.hasOwn(role.write || {},repo) && !role.noWorkflows.includes(repo) : Boolean(role.workflows?.includes(repo))
    const shared=workflow && device.workflowBuilder===true && topicWorkflows
    if(workflow && !shared && (!window || !(Date.now()/1000 < window.expires) || window.branch!==branch || window.head!==head)) return result(403)
    if(workflow && (action==='workflow-push' || !shared || branch || head) &&

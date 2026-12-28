@@ -13,7 +13,10 @@ import records
 HEAD, NAME = "b" * 40, "Org/private-records"
 PUSHED = "2026-12-25T00:10:00Z"
 AFTER, BEFORE = "2026-12-25T00:11:00Z", "2026-12-25T00:09:00Z"
-POLICY = {"devices": {"hash": {}}, "roles": {"developer": {}}}
+POLICY = {
+    "devices": {"hash": {"label": "workstation", "role": "developer", "expires": None}},
+    "roles": {"developer": {"write": {"Org/hidden-app": [0]}, "noWorkflows": [], "checkNames": ["CI"]}},
+}
 SITE = {"origin": "https://a.example", "ttl": 60, "data": "public", "evidence": {"repo": "Org/hidden-site"}}
 FILES = {
     "broker/policy.json": POLICY, "broker/repo_ids.json": {"Org/hidden-app": 5}, "broker/readonly_targets.json": {"a": SITE},
@@ -142,21 +145,59 @@ class RecordsTests(unittest.TestCase):
         self.assertEqual(self.run_main(self.api(merged=False), "gateway")[0], 1)
 
     def test_broken_or_oversized_payload_is_refused(self):
+        def dev_policy(**overrides):
+            role = {**POLICY["roles"]["developer"], **overrides}
+            return {**POLICY, "roles": {"developer": role}}
+
         for path, value, target in (
             ("broker/policy.json", {"devices": {}, "roles": {"developer": {}}}, "broker"),
+            ("broker/policy.json", {**POLICY, "devices": {"hash": {"label": "w", "role": "ghost", "expires": None}}}, "broker"),
+            ("broker/policy.json", dev_policy(noWorkflows=["Org/other"]), "broker"),
+            ("broker/policy.json", dev_policy(write={"Org/hidden-app": [1]}), "broker"),
+            ("broker/policy.json", dev_policy(write={"Org/hidden-app": [-1]}), "broker"),
+            ("broker/policy.json", dev_policy(write={"Org/hidden-app": [True]}), "broker"),
             ("broker/policy.json", {**POLICY, "hidden": "x" * 6000}, "broker"),
             ("broker/repo_ids.json", {"Org/hidden-app": True}, "broker"),
+            ("broker/repo_ids.json", {}, "broker"),
+            ("broker/repo_ids.json", {"Org/hidden-app": 5, "Org/extra-app": 6}, "broker"),
             ("broker/readonly_targets.json", {"a": {"origin": "https://a.example"}}, "broker"),
+            ("broker/readonly_targets.json", {"a": {**SITE, "ttl": 15}}, "broker"),
+            ("broker/readonly_targets.json", {"a": {**SITE, "ttl": 301}}, "broker"),
+            ("broker/readonly_targets.json", {"a": {**SITE, "origin": "http://a.example"}}, "broker"),
+            ("broker/readonly_targets.json", {"a": {**SITE, "origin": "https://a.example/path"}}, "broker"),
+            ("broker/readonly_targets.json", {"a": {**SITE, "data": "secret"}}, "broker"),
+            ("broker/readonly_targets.json", {"a": SITE, "b": SITE}, "broker"),
             ("gateway/release.json", {"aitaskservice_sha": "main"}, "gateway"),
             ("gateway/callers.private.json", [], "gateway"),
         ):
-            with self.subTest(path=path, target=target):
+            with self.subTest(path=path, value=value, target=target):
                 self.change(path, value)
                 self.assertEqual(self.run_main(self.api([label(AFTER)]), target)[0], 1)
                 self.change(path, FILES[path])
         self.write("broker/policy.json", "{hidden")
         self.commit("broken")
         self.assertEqual(self.run_main(self.api([label(AFTER)]))[0], 1)
+
+    def test_broker_files_enforces_grant_parity_and_schema(self):
+        policy = {
+            "devices": {"hash": {"label": "mac", "role": "developer", "expires": 2000000000}},
+            "roles": {
+                "developer": {
+                    "write": {"Org/a": [0]},
+                    "noWorkflows": ["Org/a"],
+                    "relay": ["Org/r"],
+                    "opsDispatch": ["Org/o"],
+                    "checkNames": ["CI"],
+                },
+            },
+        }
+        ids = {"Org/a": 1, "Org/r": 2, "Org/o": 3}
+        out = records.broker_files(policy, ids, {"site": SITE})
+        self.assertEqual(json.loads(out["REPO_IDS"]), ids)
+        with self.assertRaises(records.Refused):
+            records.broker_files(policy, {"Org/a": 1, "Org/r": 2}, {"site": SITE})
+        with self.assertRaises(records.Refused):
+            records.broker_files(policy, {**ids, "Org/extra": 4}, {"site": SITE})
 
     def test_unknown_target_is_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()):

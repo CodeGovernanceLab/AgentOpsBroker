@@ -39,6 +39,9 @@ PAYLOADS = {
     "broker": ("broker/policy.json", "broker/repo_ids.json", "broker/readonly_targets.json"),
     "gateway": ("gateway/release.json", "gateway/callers.private.json"),
 }
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+TARGET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+DATA_CLASSES = frozenset({"public", "internal", "personal"})
 Get = Callable[[str], Any]
 
 
@@ -143,13 +146,122 @@ def _require(ok: bool, what: str) -> None:
         raise Refused(f"{what} has an unexpected shape")
 
 
+def _is_pos_int(value: Any) -> bool:
+    return type(value) is int and value > 0
+
+
+def _is_repo_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(r, str) and bool(REPO_RE.fullmatch(r)) for r in value)
+
+
+def _is_valid_https_origin(origin: Any) -> bool:
+    if not isinstance(origin, str) or not origin or origin != origin.strip():
+        return False
+    if any(ch in origin for ch in ("?", "#", "@", " ", "\t", "\r", "\n")):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path or parsed.query or parsed.fragment:
+        return False
+    return ":" not in parsed.netloc or (port is not None and 1 <= port <= 65535)
+
+
+def _validate_devices(devices: Any, roles: dict[str, Any]) -> None:
+    _require(isinstance(devices, dict) and bool(devices), "policy.json")
+    for key_hash, meta in devices.items():
+        valid = (
+            isinstance(key_hash, str)
+            and bool(key_hash.strip())
+            and isinstance(meta, dict)
+            and isinstance(meta.get("label"), str)
+            and bool(meta["label"].strip())
+            and isinstance(meta.get("role"), str)
+            and meta["role"] in roles
+            and "expires" in meta
+            and (meta["expires"] is None or _is_pos_int(meta["expires"]))
+        )
+        _require(valid, "policy.json")
+
+
+def _validate_write_map(dev: dict[str, Any]) -> set[str]:
+    write = dev.get("write")
+    _require(isinstance(write, dict), "policy.json")
+    check_names = dev.get("checkNames")
+    if check_names is not None or write:
+        valid_names = (
+            isinstance(check_names, list)
+            and (bool(check_names) or not write)
+            and all(isinstance(name, str) and bool(name.strip()) for name in check_names)
+        )
+        _require(valid_names, "policy.json")
+    check_count = len(check_names) if isinstance(check_names, list) else 0
+    for repo_name, indices in write.items():
+        valid_entry = (
+            isinstance(repo_name, str)
+            and bool(REPO_RE.fullmatch(repo_name))
+            and isinstance(indices, list)
+            and bool(indices)
+            and all(type(i) is int and 0 <= i < check_count for i in indices)
+        )
+        _require(valid_entry, "policy.json")
+    return set(write.keys())
+
+
+def _validate_broker_policy(policy: Any) -> set[str]:
+    _require(isinstance(policy, dict), "policy.json")
+    roles = policy.get("roles")
+    _require(
+        isinstance(roles, dict)
+        and isinstance(roles.get("developer"), dict)
+        and all(isinstance(cfg, dict) for cfg in roles.values()),
+        "policy.json",
+    )
+    _validate_devices(policy.get("devices"), roles)
+    dev = roles["developer"]
+    write_repos = _validate_write_map(dev)
+    granted = set(write_repos)
+    for field in ("workflows", "relay", "opsDispatch"):
+        value = dev.get(field)
+        if value is not None:
+            _require(_is_repo_list(value), "policy.json")
+            granted.update(value)
+    no_workflows = dev.get("noWorkflows")
+    if no_workflows is not None:
+        _require(_is_repo_list(no_workflows) and set(no_workflows) <= write_repos, "policy.json")
+    return granted
+
+
 def broker_files(policy: Any, ids: Any, targets: Any) -> dict[str, str]:
-    """Worker secrets. The private repository's CI validates every field; this only stops a broken file."""
-    _require(isinstance(policy, dict) and bool(policy.get("devices"))
-             and "developer" in (policy.get("roles") or {}), "policy.json")
-    _require(isinstance(ids, dict) and all(type(v) is int and v > 0 for v in ids.values()), "repo_ids.json")
-    _require(isinstance(targets, dict) and all(isinstance(t, dict) and {"origin", "ttl", "data"} <= set(t)
-                                               for t in targets.values()), "readonly_targets.json")
+    """Worker secrets. Validate schema and cross-file parity before uploading."""
+    granted = _validate_broker_policy(policy)
+    _require(
+        isinstance(ids, dict)
+        and all(isinstance(k, str) and bool(REPO_RE.fullmatch(k)) and _is_pos_int(v) for k, v in ids.items()),
+        "repo_ids.json",
+    )
+    if set(ids.keys()) != granted:
+        raise Refused("repo_ids.json does not match policy.json grants")
+    _require(isinstance(targets, dict), "readonly_targets.json")
+    origins: set[str] = set()
+    for tid, t in targets.items():
+        _require(
+            isinstance(tid, str)
+            and bool(TARGET_ID_RE.fullmatch(tid))
+            and isinstance(t, dict)
+            and {"origin", "ttl", "data"} <= set(t)
+            and _is_valid_https_origin(t["origin"])
+            and type(t["ttl"]) is int
+            and 30 <= t["ttl"] <= 300
+            and t["data"] in DATA_CLASSES,
+            "readonly_targets.json",
+        )
+        origins.add(t["origin"])
+    _require(len(origins) == len(targets), "readonly_targets.json")
     public = {tid: {k: t[k] for k in ("origin", "ttl", "data")} for tid, t in sorted(targets.items())}
     return {"POLICY": compact(policy), "REPO_IDS": compact(ids), "READONLY_TARGETS": compact(public)}
 

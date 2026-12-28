@@ -83,6 +83,13 @@ assert.equal((await run()).status,403)
 dev.workflowBuilder=true
 assert.equal((await run('push-check')).status,200)
 assert.equal(revoked,3)
+// Omitting legacy workflows entirely still works for both writable and unlisted readOwners repos.
+const noLegacyReq=new Request('https://example.org/v1/token',{method:'POST',headers:{Authorization:'Bearer '+token,'X-Repository':'demo/other','X-Operation':'push'}})
+const noLegacyRes=await worker.fetch(noLegacyReq,{LIMIT:{limit:async()=>({success:true})},APP_ID:'1',SIGNING_KEY:secret,REPO_IDS:JSON.stringify(mapping),POLICY:JSON.stringify({roles:{developer:{readOwners:['demo'],read:[],diagnose:[],write:{[repo]:[0,1,2,3]},noWorkflows:[],checkNames:dev.checkNames}},devices:{[digest]:{role:'developer',label:'test',expires:entry.expires,workflowBuilder:true}}})})
+assert.equal(noLegacyRes.status,403)
+const noLegacyWfReq=new Request('https://example.org/v1/token',{method:'POST',headers:{Authorization:'Bearer '+token,'X-Repository':repo,'X-Operation':'workflow-push','X-Workflow-Branch':branch,'X-Workflow-Head':head}})
+const noLegacyWfRes=await worker.fetch(noLegacyWfReq,{LIMIT:{limit:async()=>({success:true})},APP_ID:'1',SIGNING_KEY:secret,REPO_IDS:JSON.stringify(mapping),POLICY:JSON.stringify({roles:{developer:{readOwners:[],read:[repo],diagnose:[],write:{[repo]:[0,1,2,3]},noWorkflows:[],checkNames:dev.checkNames}},devices:{[digest]:{role:'developer',label:'test',expires:entry.expires,workflowBuilder:true}}})})
+assert.equal(noLegacyWfRes.status,200)
 console.log('Workflow grants and revocation checks passed')
 
 metaId=321

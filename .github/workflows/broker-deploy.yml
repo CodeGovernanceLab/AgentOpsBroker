@@ -34,7 +34,15 @@ jobs:
         with:
           node-version: "22"
       - name: Run broker unit tests
-        run: node tests.mjs
+        run: |
+          node tests.mjs
+          node test-readonly-session.mjs
+          node test-ci.mjs
+          node test-ops.mjs
+          node test-pr-close.mjs
+          node test-relay.mjs
+          node test-single.mjs
+          node test-workflow.mjs
       - name: Deploy Cloudflare Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

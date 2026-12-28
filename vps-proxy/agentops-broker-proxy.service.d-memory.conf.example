@@ -1,0 +1,9 @@
+# Optional systemd drop-in:
+#   sudo install -d -m 0755 /etc/systemd/system/agentops-broker-proxy.service.d
+#   sudo install -o root -g root -m 0644 vps-proxy/agentops-broker-proxy.service.d-memory.conf.example \
+#     /etc/systemd/system/agentops-broker-proxy.service.d/memory.conf
+#   sudo systemctl daemon-reload && sudo systemctl restart agentops-broker-proxy
+[Service]
+MemoryHigh=128M
+MemoryMax=256M
+Environment=MALLOC_ARENA_MAX=2

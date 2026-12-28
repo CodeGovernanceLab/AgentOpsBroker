@@ -2,7 +2,11 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -66,6 +70,34 @@ class OpsAnswerTests(unittest.TestCase):
         self.assertIn("not readable", out)
         _, code, urls = self.ask([], args=("--wait", "0"))
         self.assertEqual((code, urls), (0, []))
+
+
+class GhAuthDispatchTests(unittest.TestCase):
+    def _run_gh_wrapper(self, argv):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / ".config" / "agentops" / "broker"
+            cfg.mkdir(parents=True)
+            fake_gh = root / "real-gh"
+            fake_gh.write_text("#!/bin/sh\necho RAW_GH:$*\n", encoding="utf-8")
+            fake_gh.chmod(0o755)
+            (cfg / "gh-path").write_text(str(fake_gh) + "\n", encoding="utf-8")
+            (cfg / "url").write_text("https://invalid.example/not-workers\n", encoding="utf-8")
+            (cfg / "device").write_text("0" * 64 + "\n", encoding="utf-8")
+            gh_link = root / "gh"
+            gh_link.symlink_to(Path(__file__).with_name("client").resolve())
+            env = {**os.environ, "HOME": str(root)}
+            return subprocess.run([str(gh_link), *argv], capture_output=True, text=True, env=env)
+
+    def test_auth_as_subcommand_passes_through_but_argument_value_does_not_bypass(self):
+        direct = self._run_gh_wrapper(["auth", "status"])
+        self.assertEqual(direct.returncode, 0)
+        self.assertIn("RAW_GH:auth status", direct.stdout)
+
+        bypass = self._run_gh_wrapper(["issue", "list", "-R", "example/app", "--search", "auth"])
+        self.assertNotEqual(bypass.returncode, 0)
+        self.assertNotIn("RAW_GH:", bypass.stdout)
+        self.assertIn("AgentOps Builder:", bypass.stderr)
 
 
 if __name__ == "__main__":

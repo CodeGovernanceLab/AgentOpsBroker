@@ -83,13 +83,14 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           GATEWAY_SIGNING_KEYS: ${{ secrets.GATEWAY_SIGNING_KEYS }}
           GATEWAY_ACTIVE_KID: ${{ secrets.GATEWAY_ACTIVE_KID }}
+          LEGAL_ADVISOR_GATEWAY_SECRET: ${{ secrets.LEGAL_ADVISOR_GATEWAY_SECRET }}
         run: |
           set -euo pipefail
           umask 077
           keys="$(mktemp)"
           trap 'rm -f "$keys"' EXIT
-          python3 -I deploy/gateway.py secrets > "$keys"
-          unset ANTHROPIC_API_KEY GEMINI_API_KEY OPENAI_API_KEY OPENCODE_API_KEY DEEPSEEK_API_KEY GATEWAY_SIGNING_KEYS
+          python3 -I deploy/gateway.py secrets "$RUNNER_TEMP/ats/config/gateway-callers.json" > "$keys"
+          unset ANTHROPIC_API_KEY GEMINI_API_KEY OPENAI_API_KEY OPENCODE_API_KEY DEEPSEEK_API_KEY GATEWAY_SIGNING_KEYS GATEWAY_ACTIVE_KID LEGAL_ADVISOR_GATEWAY_SECRET
           quiet="$PWD/deploy/quiet.sh"
           cd "$RUNNER_TEMP/ats"
           "$quiet" "Key upload" npx --yes --package wrangler@4.167.0 -- wrangler secret bulk --config wrangler.gateway.json < "$keys"

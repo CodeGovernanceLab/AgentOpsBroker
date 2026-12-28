@@ -79,12 +79,16 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         device = (CONF_DIR / "device").read_text(encoding="utf-8").strip()
 
         fwd_headers = {
-            "User-Agent": "AgentOps-Builder/1.0",
-            "Authorization": f"Bearer {device}",
+            "user-agent": "AgentOps-Builder/1.0",
+            "authorization": f"Bearer {device}",
         }
         for k, v in self.headers.items():
-            if k.lower() in ALLOWED_HEADERS:
-                fwd_headers[k] = v
+            low = k.lower()
+            if low in ALLOWED_HEADERS:
+                if low in fwd_headers:
+                    self._send(400, b'{"error":"duplicate_header"}')
+                    return
+                fwd_headers[low] = v
 
         req = urllib.request.Request(url, data=payload, headers=fwd_headers, method="POST")
         try:

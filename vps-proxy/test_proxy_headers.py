@@ -183,6 +183,119 @@ class ProxyHeaderParityTests(unittest.TestCase):
         self.assertEqual(fwd.get("authorization"), f"Bearer {'0' * 64}")
         self.assertNotIn("x-evil-header", fwd)
 
+    def test_duplicate_case_variant_headers_rejected_and_keys_normalized(self) -> None:
+        called = {"count": 0}
+
+        class FailIfCalledOpener:
+            def open(self, req, timeout=None):
+                called["count"] += 1
+                raise AssertionError("upstream must not be called for duplicate headers")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conf = Path(tmpdir) / "conf"
+            conf.mkdir()
+            (conf / "url").write_text("https://agentops-builder.example-unit.workers.dev/v1/token\n", encoding="utf-8")
+            (conf / "device").write_text("0" * 64 + "\n", encoding="utf-8")
+            sock_path = os.path.join(tmpdir, "proxy.sock")
+
+            with (
+                mock.patch.object(self.proxy, "CONF_DIR", conf),
+                mock.patch.object(self.proxy, "OPENER", FailIfCalledOpener()),
+            ):
+                srv = self.proxy.ThreadingUnixHTTPServer(sock_path, self.proxy.ProxyHandler)
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                try:
+                    raw_req = (
+                        b"POST /v1/token HTTP/1.1\r\n"
+                        b"Host: localhost\r\n"
+                        b"Content-Length: 0\r\n"
+                        b"X-Operation: read\r\n"
+                        b"x-operation: push\r\n"
+                        b"X-Repository: example/app\r\n"
+                        b"\r\n"
+                    )
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.settimeout(5)
+                        s.connect(sock_path)
+                        s.sendall(raw_req)
+                        chunks = []
+                        while True:
+                            chunk = s.recv(4096)
+                            if not chunk:
+                                break
+                            chunks.append(chunk)
+                    raw_resp = b"".join(chunks)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
+        self.assertEqual(called["count"], 0)
+        head, _, body = raw_resp.partition(b"\r\n\r\n")
+        self.assertIn(b"400", head.splitlines()[0])
+        self.assertEqual(json.loads(body), {"error": "duplicate_header"})
+
+    def test_forwarded_header_dict_uses_lowercase_keys(self) -> None:
+        captured_headers: list[dict[str, str]] = []
+        real_request = self.proxy.urllib.request.Request
+
+        def spy_request(url, data=None, headers=None, method=None):
+            captured_headers.append(dict(headers or {}))
+            return real_request(url, data=data, headers=headers or {}, method=method)
+
+        class FakeResponse:
+            status = 200
+
+            def read(self) -> bytes:
+                return b'{"ok":true}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        class FakeOpener:
+            def open(self, req, timeout=None):
+                return FakeResponse()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            conf = Path(tmpdir) / "conf"
+            conf.mkdir()
+            (conf / "url").write_text("https://agentops-builder.example-unit.workers.dev/v1/token\n", encoding="utf-8")
+            (conf / "device").write_text("0" * 64 + "\n", encoding="utf-8")
+            sock_path = os.path.join(tmpdir, "proxy.sock")
+
+            with (
+                mock.patch.object(self.proxy, "CONF_DIR", conf),
+                mock.patch.object(self.proxy, "OPENER", FakeOpener()),
+                mock.patch.object(self.proxy.urllib.request, "Request", side_effect=spy_request),
+            ):
+                srv = self.proxy.ThreadingUnixHTTPServer(sock_path, self.proxy.ProxyHandler)
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                try:
+                    class UnixHTTP(http.client.HTTPConnection):
+                        def connect(self):
+                            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                            self.sock.settimeout(5)
+                            self.sock.connect(sock_path)
+
+                    conn = UnixHTTP("localhost", timeout=5)
+                    conn.request("POST", "/v1/token", body=b"", headers={"X-Operation": "read", "X-Repository": "example/app"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    conn.close()
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(len(captured_headers), 1)
+        self.assertTrue(all(k == k.lower() for k in captured_headers[0]))
+        self.assertEqual(captured_headers[0]["x-operation"], "read")
+        self.assertEqual(captured_headers[0]["x-repository"], "example/app")
+
 
 if __name__ == "__main__":
     unittest.main()

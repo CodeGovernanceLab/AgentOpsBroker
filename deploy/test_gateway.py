@@ -52,6 +52,41 @@ class GatewayTests(unittest.TestCase):
             gateway.main(["secrets"], {"OPENAI_API_KEY": "a"})
         self.assertEqual(json.loads(out.getvalue()), {"OPENAI_API_KEY": "a"})
 
+    def test_machine_secret_callers_are_uploaded_only_when_present(self):
+        callers = {
+            "callers": [
+                oidc("oidc-caller"),
+                {"id": "legal-advisor-assistant", "auth": {"type": "machine_secret", "secret_env": "LEGAL_ADVISOR_GATEWAY_SECRET"}},
+            ]
+        }
+        self.assertEqual(
+            gateway.secrets({"OPENAI_API_KEY": "a"}, callers),
+            {"OPENAI_API_KEY": "a"},
+        )
+        self.assertEqual(
+            gateway.secrets({"LEGAL_ADVISOR_GATEWAY_SECRET": "tok-1"}, callers),
+            {"LEGAL_ADVISOR_GATEWAY_SECRET": "tok-1"},
+        )
+        self.assertEqual(
+            gateway.secrets({"OPENAI_API_KEY": "a", "LEGAL_ADVISOR_GATEWAY_SECRET": "tok-1"}, callers),
+            {"OPENAI_API_KEY": "a", "LEGAL_ADVISOR_GATEWAY_SECRET": "tok-1"},
+        )
+        for bad_env in ("CLOUDFLARE_API_TOKEN", "GATEWAY_ACTIVE_KID", "RECORDS_READ_TOKEN", "lower_case"):
+            with self.subTest(bad_env=bad_env), self.assertRaises(SystemExit):
+                gateway.secrets({"OPENAI_API_KEY": "a"}, {"callers": [{"id": "bad", "auth": {"type": "machine_secret", "secret_env": bad_env}}]})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gateway-callers.json"
+            path.write_text(json.dumps(callers), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(gateway.main(["secrets", str(path)], {"LEGAL_ADVISOR_GATEWAY_SECRET": "tok-2"}), 0)
+            self.assertEqual(json.loads(out.getvalue()), {"LEGAL_ADVISOR_GATEWAY_SECRET": "tok-2"})
+
+    def test_deploy_gateway_workflow_cleans_up_active_kid(self):
+        text = (ROOT / ".github/workflows/deploy-gateway.yml").read_text(encoding="utf-8")
+        self.assertRegex(text, r"unset [^\n]*\bGATEWAY_ACTIVE_KID\b")
+        self.assertRegex(text, r"unset [^\n]*\bLEGAL_ADVISOR_GATEWAY_SECRET\b")
+
 
 class PublicLogTests(unittest.TestCase):
     def test_quiet_hides_output_but_keeps_input_exit_status_and_error_codes(self):

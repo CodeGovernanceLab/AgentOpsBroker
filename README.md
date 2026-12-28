@@ -12,7 +12,8 @@ from the broker Worker.
 
 - `index.mjs` — Cloudflare Worker validating device tokens, repository rulesets,
   and per-repository scopes before minting short-lived GitHub App tokens. Also
-  handles scoped server-side relays (`relay-ops`, `relay-pr`, `relay-push`) and
+  handles scoped server-side relays (`relay-ops`, `relay-pr`, `relay-pr-close`,
+  `relay-push`) and
   short-lived HMAC `readonly-session` cookies (`<= 300s`, origin-bound,
   `readonly_verify` GET-only role) for allowlisted interactive verification
   targets. `readonly-session` is separated from write-capable roles: it requires
@@ -33,7 +34,8 @@ from the broker Worker.
   repositories in `workflows` do. A pushed workflow runs before anyone approves it,
   so list repositories whose repo-level secrets or runners it could reach.
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
-  (supports `gh` wrapping, `check <owner/repo> [scope]`, allowlisted
+  (supports `gh` wrapping including scoped `gh pr close` via `relay-pr-close`
+  for open Builder-authored pull requests, `check <owner/repo> [scope]`, allowlisted
   `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, which
   waits up to `--wait` seconds (120) for the coordinator's answer and exits
   non-zero when the request is refused, and
@@ -84,13 +86,22 @@ for each run. Logs are public: names that must stay private are environment secr
 | `RECORDS_READ_TOKEN`, a fine-grained token for that repository only: contents, issues and pull requests, read | yes | yes |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | yes | yes |
 | `GATEWAY_WORKER_NAME`, `GATEWAY_ACTIVE_KID`, `AI_GATEWAY_URL` | no | yes |
-| vendor keys, `GATEWAY_SIGNING_KEYS` | no | only to rotate them |
+| vendor keys, `GATEWAY_SIGNING_KEYS`, caller `machine_secret` env vars (e.g. `LEGAL_ADVISOR_GATEWAY_SECRET`) | no | only to rotate them |
 
 ## Local checks
 
 ```sh
 node tests.mjs
-python3 -m unittest discover -s deploy -p 'test_*.py'
+node test-readonly-session.mjs
+node test-ci.mjs
+node test-ops.mjs
+node test-pr-close.mjs
+node test-relay.mjs
+node test-single.mjs
+node test-workflow.mjs
+python3 -m unittest test_client_ops.py -v
+python3 -m unittest discover -s vps-proxy -p 'test_*.py' -v
+python3 -m unittest discover -s deploy -p 'test_*.py' -v
 ```
 
 ## License
