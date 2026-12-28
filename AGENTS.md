@@ -13,7 +13,16 @@ without storing Builder PEM keys on workstations.
 
 ```sh
 node tests.mjs
-python3 -m unittest discover -s deploy -p 'test_*.py'
+node test-readonly-session.mjs
+node test-ci.mjs
+node test-ops.mjs
+node test-pr-close.mjs
+node test-relay.mjs
+node test-single.mjs
+node test-workflow.mjs
+python3 -m unittest test_client_ops.py -v
+python3 -m unittest discover -s vps-proxy -p 'test_*.py' -v
+python3 -m unittest discover -s deploy -p 'test_*.py' -v
 ```
 
 ## Rules

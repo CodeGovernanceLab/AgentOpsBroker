@@ -340,7 +340,7 @@ def operation(args):
 if sys.argv[0].endswith('/gh'):
  cli=(root/'gh-path').read_text().strip()
  if args[:2] in (['auth','login'],['auth','setup-git'],['auth','token']):stop('personal login disabled for this helper')
- if 'auth' in args or not args or '--help' in args or '--version' in args:
+ if (bool(args) and args[0]=='auth') or not args or '--help' in args or '--version' in args:
   os.execv(cli,[cli,*args])
  selected=select_repo(args)
  name=selected or (repo(os.environ['GH_REPO']) if os.getenv('GH_REPO') else current())

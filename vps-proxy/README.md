@@ -40,6 +40,18 @@ to the Cloudflare Worker `POST /v1/token` endpoint with its own
    sudo systemctl enable --now agentops-broker-proxy
    ```
 
+## Optional Memory Limit Drop-in
+
+To bound steady-state memory usage (`MemoryHigh=128M`, `MemoryMax=256M`, `MALLOC_ARENA_MAX=2`), install the example systemd drop-in:
+
+```sh
+sudo install -d -m 0755 /etc/systemd/system/agentops-broker-proxy.service.d
+sudo install -o root -g root -m 0644 vps-proxy/agentops-broker-proxy.service.d-memory.conf.example \
+  /etc/systemd/system/agentops-broker-proxy.service.d/memory.conf
+sudo systemctl daemon-reload
+sudo systemctl restart agentops-broker-proxy
+```
+
 ## Upgrade
 
 ```sh
@@ -51,8 +63,11 @@ sudo systemctl restart agentops-broker-proxy
 
 ## Verification
 
+Confirm the installed file checksum matches the repository and that the running service entered `active` after the upgrade:
+
 ```sh
-systemctl is-active agentops-broker-proxy
+sha256sum vps-proxy/agentops-broker-proxy.py /usr/local/libexec/agentops-broker-proxy.py
+systemctl show -p ActiveState -p ActiveEnterTimestamp agentops-broker-proxy
 test -S /run/agentops-broker/proxy.sock && echo "socket OK"
 agentops-builder check CodeGovernanceLab/AgentOpsBroker read
 ```
