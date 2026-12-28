@@ -136,7 +136,8 @@ class ProxyHeaderParityTests(unittest.TestCase):
 
             with (
                 mock.patch.object(self.proxy, "CONF_DIR", conf),
-                mock.patch.object(self.proxy.urllib.request, "build_opener", return_value=FakeOpener()),
+                mock.patch.object(self.proxy, "OPENER", FakeOpener()),
+                mock.patch.object(self.proxy.urllib.request, "build_opener") as build_opener,
             ):
                 srv = self.proxy.ThreadingUnixHTTPServer(sock_path, self.proxy.ProxyHandler)
                 t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -169,6 +170,9 @@ class ProxyHeaderParityTests(unittest.TestCase):
                     srv.server_close()
 
         self.assertEqual(resp.status, 200)
+        # A new opener per request reloads the CA bundle each time and leaks memory.
+        build_opener.assert_not_called()
+        self.assertEqual(resp.getheader("Connection"), "close")
         self.assertEqual(json.loads(body), {"scope": "readonly-session", "ok": True})
         fwd = captured["headers"]
         assert isinstance(fwd, dict)
