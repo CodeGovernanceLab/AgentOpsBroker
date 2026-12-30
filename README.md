@@ -34,7 +34,8 @@ from the broker Worker.
   repositories in `workflows` do. A pushed workflow runs before anyone approves it,
   so list repositories whose repo-level secrets or runners it could reach.
 - `client` — workstation helper installed as `~/.local/bin/agentops-builder`
-  (supports `gh` wrapping including scoped `gh pr close` via `relay-pr-close`
+  (supports `catalog`, which prints every repository of the readable owners as JSON,
+  private and archived ones included; `gh` wrapping including scoped `gh pr close` via `relay-pr-close`
   for open Builder-authored pull requests, `check <owner/repo> [scope]`, allowlisted
   `ops run|enable|disable <workflow.yml> -R <owner/repo>` via `relay-ops`, which
   waits up to `--wait` seconds (120) for the coordinator's answer and exits

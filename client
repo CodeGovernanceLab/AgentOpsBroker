@@ -34,7 +34,8 @@ def topic():
  if not re.fullmatch(r'(feat|fix|docs|chore|refactor|test|ci)/[A-Za-z0-9._/-]+',ref):stop('use a topic branch')
  return ref,sp.check_output(['git','rev-parse','--verify','HEAD^{commit}'],text=True).strip()
 def mint(name,operation='read',target=None,payload=b'',extra=None):
- hdrs={'X-Operation':operation,'X-Repository':repo(name)}
+ hdrs={'X-Operation':operation}
+ if name:hdrs['X-Repository']=repo(name)
  for k,v in (extra or {}).items():hdrs[k]=v
  if target:
   hdrs['X-Workflow-Branch']=target[0]
@@ -384,6 +385,10 @@ elif args==['get']:
    target=(os.environ['AGENTOPS_WORKFLOW_REF'],os.environ['AGENTOPS_WORKFLOW_HEAD'])
    op='workflow-push'
   print('username=x-access-token\npassword='+mint(fields['path'],op,target)['token'])
+elif args==['catalog']:
+ data=mint(None,'catalog')
+ if data['missing_owners']:stop('no access to '+', '.join(data['missing_owners']))
+ print(json.dumps(data['repositories'],indent=1))
 elif args and args[0]=='ops':
  relay_ops(args[1:])
 elif args and args[0]=='readonly-session':
@@ -405,4 +410,4 @@ elif args and args[0]=='check':
  until=' revoked' if probe else ''
  if data.get('until'):until+=', window ends '+datetime.datetime.fromtimestamp(data['until'],datetime.timezone.utc).isoformat()
  print(name,op,'broker-only' if data.get('relay') else 'direct',','.join(k+'='+v for k,v in sorted(data.get('permissions',{}).items())) or 'permissions unavailable',until)
-elif args not in (['store'],['erase']):stop('usage: agentops-builder check [owner/repository]')
+elif args not in (['store'],['erase']):stop('usage: agentops-builder check [owner/repository] | catalog')
