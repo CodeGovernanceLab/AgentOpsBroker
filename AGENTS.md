@@ -14,6 +14,7 @@ without storing Builder PEM keys on workstations.
 ```sh
 node tests.mjs
 node test-readonly-session.mjs
+node test-catalog.mjs
 node test-ci.mjs
 node test-ops.mjs
 node test-pr-close.mjs

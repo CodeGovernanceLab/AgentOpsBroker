@@ -301,6 +301,24 @@ async function closeRequest(req) {
  if(typeof body!=='string' || body.trim().length>2000) return
  return {number,comment:body.trim()}
 }
+// Every repository of the readable owners, archived ones included, so that an audit misses none.
+// The token spans whole installations: metadata only, revoked here, never returned.
+async function catalog(env,role) {
+ const app=await jwt(env),found=await github('app/installations?per_page=100',app),repositories=[]
+ const installations=found.filter(i=>role.readOwners.includes(i.account.login))
+ for(const i of installations){
+  const grant=await github('app/installations/'+i.id+'/access_tokens',app,{permissions:{metadata:'read'}})
+  try{
+   for(let page=1;;page++){
+    const batch=(await github('installation/repositories?per_page=100&page='+page,grant.token)).repositories
+    for(const r of batch)repositories.push({name:r.full_name,private:r.private,archived:r.archived,default_branch:r.default_branch})
+    if(batch.length<100)break
+   }
+  }finally{ await revoke(grant.token) }
+ }
+ const seen=new Set(installations.map(i=>i.account.login))
+ return {repositories:repositories.sort((a,b)=>a.name<b.name ? -1 : 1),missing_owners:role.readOwners.filter(o=>!seen.has(o))}
+}
 async function opsRequest(req) {
  let parsed
  try{ parsed=await req.json() }catch{ return }
@@ -349,6 +367,11 @@ export default {
    const action=req.headers.get('X-Operation') || 'read'
    if(action==='readonly-session') return handleReadonlySession(req,env,policy,device,label)
    if(device.role==='verifier') return result(403)
+   if(action==='catalog'){
+    operation=stage=action
+    if(!role.readOwners.length) return result(403)
+    return result(200,{scope:action,...await catalog(env,role)})
+   }
    const repo=req.headers.get('X-Repository')||''
    if(!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo) || /\/\.{1,2}$/.test(repo)) return result(403)
    const [owner,name]=repo.split('/')
