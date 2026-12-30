@@ -33,6 +33,13 @@ def topic():
  ref=sp.check_output(['git','branch','--show-current'],text=True).strip()
  if not re.fullmatch(r'(feat|fix|docs|chore|refactor|test|ci)/[A-Za-z0-9._/-]+',ref):stop('use a topic branch')
  return ref,sp.check_output(['git','rev-parse','--verify','HEAD^{commit}'],text=True).strip()
+def print_stage(raw):
+ # Which step of the relay failed, and why: fixed words of the Worker, nothing else is printed.
+ try:data=json.loads(raw)
+ except ValueError:return
+ words=[str(data.get(k,'')) for k in ('stage','detail')] if isinstance(data,dict) else []
+ words=[x for x in words if re.fullmatch(r'[a-z][a-z0-9 -]{0,39}',x)]
+ if words:print('stage',*words,file=sys.stderr)
 def mint(name,operation='read',target=None,payload=b'',extra=None):
  hdrs={'X-Operation':operation}
  if name:hdrs['X-Repository']=repo(name)
@@ -55,10 +62,7 @@ def mint(name,operation='read',target=None,payload=b'',extra=None):
    raw=r.read()
    conn.close()
    if r.status!=200:
-    if operation.startswith('relay-approved'):
-     try:stage=json.loads(raw).get('stage','-')
-     except Exception:stage='-'
-     if stage in ['approval','workflow-grant','receive','protection','read','installation','sign','request']:print('stage',stage,file=sys.stderr)
+    if operation.startswith('relay-'):print_stage(raw)
     if operation.startswith('relay-'):stop('relay HTTP '+str(r.status)+'; check remote state before retrying')
     stop('repository denied' if r.status==403 else 'broker HTTP '+str(r.status))
    data=json.loads(raw)
@@ -74,10 +78,7 @@ def mint(name,operation='read',target=None,payload=b'',extra=None):
    if data.get('scope')!=operation:stop('unexpected permission')
    return data
  except err.HTTPError as e:
-  if operation.startswith('relay-approved'):
-   try:stage=json.load(e).get('stage','-')
-   except Exception:stage='-'
-   if stage in ['approval','workflow-grant','receive','protection','read','installation','sign','request']:print('stage',stage,file=sys.stderr)
+  if operation.startswith('relay-'):print_stage(e.read())
   if operation.startswith('relay-'):stop('relay HTTP '+str(e.code)+'; check remote state before retrying')
   stop('repository denied' if e.code==403 else 'broker HTTP '+str(e.code))
  except OSError:stop('broker unavailable; check remote state before retrying')

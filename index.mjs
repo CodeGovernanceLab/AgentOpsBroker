@@ -271,11 +271,23 @@ async function revoke(token){
  })
  if(r.status!==204)throw Error('revocation')
 }
-async function receive(repo,token,cmd){
+// A token that was just issued can be unknown to GitHub's Git servers for a moment. Such an
+// answer means that nothing was received, so the same request may be sent again.
+async function gitRequest(env,url,options){
+ for(const wait of [1000,2000]){
+  const r=await fetch(url,options)
+  if(![401,403,404].includes(r.status))return r
+  await r.body?.cancel()
+  await new Promise(done=>setTimeout(done,env.RETRY_WAIT ?? wait))
+ }
+ return fetch(url,options)
+}
+async function receive(env,repo,token,cmd){
  const url='https://github.com/'+repo+'.git/'
  const headers={'User-Agent':'git/2.47.0',Authorization:'Basic '+btoa('x-access-token:'+token)}
- const ad=await fetch(url+'info/refs?service=git-receive-pack',{headers,redirect:'manual'})
- if(!ad.ok || !ad.headers.get('Content-Type')?.includes('application/x-git-receive-pack-advertisement'))throw Error('discovery')
+ const ad=await gitRequest(env,url+'info/refs?service=git-receive-pack',{headers,redirect:'manual'})
+ if(!ad.ok)throw Error('discovery-'+ad.status)
+ if(!ad.headers.get('Content-Type')?.includes('application/x-git-receive-pack-advertisement'))throw Error('discovery')
  const refs=await ad.text()
  if(!refs.includes('report-status'))throw Error('protocol')
  if(!cmd)return
@@ -285,10 +297,10 @@ async function receive(repo,token,cmd){
  // Construct one command server-side. Never pass through Git commands from the client.
  const line=cmd.old+' '+cmd.head+' '+ref+'\0report-status\n'
  const prefix=(line.length+4).toString(16).padStart(4,'0')+line+'0000'
- const r=await fetch(url+'git-receive-pack',{method:'POST',redirect:'manual',
+ const r=await gitRequest(env,url+'git-receive-pack',{method:'POST',redirect:'manual',
   headers:{...headers,'Content-Type':'application/x-git-receive-pack-request',Accept:'application/x-git-receive-pack-result'},
   body:new Blob([prefix,cmd.pack])})
- if(!r.ok)throw Error('git')
+ if(!r.ok)throw Error('git-'+r.status)
  const report=await r.text()
  if(!report.includes('unpack ok\n') || !report.includes('ok '+ref+'\n'))throw Error('rejected')
 }
@@ -506,7 +518,7 @@ export default {
     try{
      if(scope==='push'){
       stage='receive'
-      await receive(repo,grant.token,cmd)
+      await receive(env,repo,grant.token,cmd)
      }else if(delegated){
       stage='create'
       const pr=await github(base+'/pulls',grant.token,cmd)
@@ -535,7 +547,7 @@ export default {
     try{
      if(Date.now()>=permit.expires*1000)return result(403)
      stage='receive'
-     if(action==='relay-approved')await receive(repo,grant.token,cmd)
+     if(action==='relay-approved')await receive(env,repo,grant.token,cmd)
     } finally {
      await revoke(grant.token)
     }
@@ -551,8 +563,8 @@ export default {
    }
    return result(200,{token:grant.token,scope:action,permissions:grant.permissions})
   } catch (e) {
-   const detail = typeof e?.message === 'string' && /^(github-\d{3}|scope|permissions|revocation|discovery|protocol|ref changed|git|rejected|pr|issue|repository identity mismatch)$/.test(e.message) ? e.message : undefined
-   return result(502,{stage},detail)
+   const detail = typeof e?.message === 'string' && /^((github|discovery|git)-\d{3}|scope|permissions|revocation|discovery|protocol|ref changed|rejected|pr|issue|repository identity mismatch)$/.test(e.message) ? e.message : undefined
+   return result(502,{stage,...(detail ? {detail} : {})},detail)
   }
  }
 }
