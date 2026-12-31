@@ -87,7 +87,7 @@ for each run. Logs are public: names that must stay private are environment secr
 | `RECORDS_READ_TOKEN`, a fine-grained token for that repository only: contents, issues and pull requests, read | yes | yes |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | yes | yes |
 | `GATEWAY_WORKER_NAME`, `GATEWAY_ACTIVE_KID`, `AI_GATEWAY_URL` | no | yes |
-| vendor keys, `GATEWAY_SIGNING_KEYS`, caller `machine_secret` env vars (e.g. `LEGAL_ADVISOR_GATEWAY_SECRET`) | no | only to rotate them |
+| vendor keys, `GATEWAY_SIGNING_KEYS`, caller `machine_secret` env vars (e.g. `LEGAL_ADVISOR_GATEWAY_SECRET`) | no | only to rotate them; the workflow must hand over the secret of every caller |
 
 ## Local checks
 
