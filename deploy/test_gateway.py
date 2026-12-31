@@ -92,7 +92,8 @@ class GatewayTests(unittest.TestCase):
         step = text.split("- name: Upload new keys")[1].split("- name:")[0]
         handed_over = set(re.findall(r"^ {10}(\w+): \$\{\{ secrets\.\1 \}\}$", step, re.M)) - {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"}
         self.assertEqual(handed_over, set(re.search(r"unset (.+)", step)[1].split()))
-        self.assertLessEqual({*gateway.VENDOR_KEYS, "PHOTOCULL_GATEWAY_SECRET", "MEDIA_INDEX_GATEWAY_SECRET"}, handed_over)
+        self.assertLessEqual({*gateway.VENDOR_KEYS, "PHOTOCULL_GATEWAY_SECRET", "MEDIA_INDEX_GATEWAY_SECRET",
+                              "QSL_TELEGRAM_GATEWAY_SECRET"}, handed_over)
 
     def test_missing_keys_are_named_and_a_forgotten_caller_stops_the_upload(self):
         callers = {"callers": [{"id": "a", "auth": {"type": "machine_secret", "secret_env": "A_GATEWAY_SECRET"}}]}
