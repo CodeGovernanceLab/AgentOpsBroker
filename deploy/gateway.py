@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 VENDOR_KEYS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "DEEPSEEK_API_KEY",
-               "SILICONFLOW_API_KEY")
+               "SILICONFLOW_API_KEY", "GEMINI_FREE_API_KEY")
 SECRET_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 RESERVED_SECRET_PREFIXES = ("CLOUDFLARE_", "RECORDS_", "GITHUB_", "RUNNER_")
 RESERVED_SECRET_NAMES = frozenset({
