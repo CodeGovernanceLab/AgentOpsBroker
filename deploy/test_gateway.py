@@ -87,6 +87,21 @@ class GatewayTests(unittest.TestCase):
         self.assertRegex(text, r"unset [^\n]*\bGATEWAY_ACTIVE_KID\b")
         self.assertRegex(text, r"unset [^\n]*\bLEGAL_ADVISOR_GATEWAY_SECRET\b")
 
+    def test_the_workflow_hands_over_and_unsets_the_same_keys(self):
+        text = (ROOT / ".github/workflows/deploy-gateway.yml").read_text(encoding="utf-8")
+        step = text.split("- name: Upload new keys")[1].split("- name:")[0]
+        handed_over = set(re.findall(r"^ {10}(\w+): \$\{\{ secrets\.\1 \}\}$", step, re.M)) - {"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"}
+        self.assertEqual(handed_over, set(re.search(r"unset (.+)", step)[1].split()))
+        self.assertLessEqual({*gateway.VENDOR_KEYS, "PHOTOCULL_GATEWAY_SECRET", "MEDIA_INDEX_GATEWAY_SECRET"}, handed_over)
+
+    def test_missing_keys_are_named_and_a_forgotten_caller_stops_the_upload(self):
+        callers = {"callers": [{"id": "a", "auth": {"type": "machine_secret", "secret_env": "A_GATEWAY_SECRET"}}]}
+        env = {"OPENAI_API_KEY": "a", "GEMINI_API_KEY": "", "A_GATEWAY_SECRET": " "}
+        self.assertEqual(gateway.unset_keys(env, callers), ["GEMINI_API_KEY", "A_GATEWAY_SECRET"])
+        with self.assertRaises(SystemExit) as stopped:
+            gateway.unset_keys({"OPENAI_API_KEY": "a"}, callers)
+        self.assertNotIn("A_GATEWAY_SECRET", str(stopped.exception))
+
 
 class PublicLogTests(unittest.TestCase):
     def test_quiet_hides_output_but_keeps_input_exit_status_and_error_codes(self):

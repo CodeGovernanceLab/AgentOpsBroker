@@ -2,8 +2,9 @@
 """Prepare the AI gateway for deployment in a checkout of its public source.
 
 `config` adds the private callers and renders the Wrangler config. `secrets` prints the
-vendor and signing keys that are set, for `wrangler secret bulk`; keys that are not set
-stay as they are in the Worker. Nothing private is printed otherwise: logs are public.
+vendor, signing and caller keys that are set, for `wrangler secret bulk`; keys that are
+not set stay as they are in the Worker and are named in the log. A caller key that the
+workflow does not hand over at all is an error. Nothing private is printed otherwise: logs are public.
 """
 from __future__ import annotations
 
@@ -14,7 +15,8 @@ import sys
 from pathlib import Path
 from typing import Any, Mapping
 
-VENDOR_KEYS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "DEEPSEEK_API_KEY")
+VENDOR_KEYS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY", "DEEPSEEK_API_KEY",
+               "SILICONFLOW_API_KEY")
 SECRET_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 RESERVED_SECRET_PREFIXES = ("CLOUDFLARE_", "RECORDS_", "GITHUB_", "RUNNER_")
 RESERVED_SECRET_NAMES = frozenset({
@@ -72,6 +74,15 @@ def caller_secret_envs(registry: Mapping[str, Any] | None) -> tuple[str, ...]:
     return tuple(names)
 
 
+def unset_keys(env: Mapping[str, str], callers: Mapping[str, Any] | None = None) -> list[str]:
+    """Names without a value. Safe to print: the public workflow names every one of them."""
+    caller_names = caller_secret_envs(callers)
+    missing = sum(name not in env for name in caller_names)
+    if missing:
+        raise SystemExit(f"deploy-gateway.yml does not hand over the secret of {missing} caller(s)")
+    return [name for name in (*VENDOR_KEYS, *caller_names) if name in env and not env[name].strip()]
+
+
 def secrets(env: Mapping[str, str], callers: Mapping[str, Any] | None = None) -> dict[str, str]:
     names = (*VENDOR_KEYS, *caller_secret_envs(callers))
     found = {name: env[name] for name in names if env.get(name, "").strip()}
@@ -92,7 +103,10 @@ def secrets(env: Mapping[str, str], callers: Mapping[str, Any] | None = None) ->
 def main(argv: list[str], env: Mapping[str, str] = os.environ) -> int:
     if argv and argv[0] == "secrets" and len(argv) in (1, 2):
         callers = json.loads(Path(argv[1]).read_text(encoding="utf-8")) if len(argv) == 2 else None
+        unset = unset_keys(env, callers)
         json.dump(secrets(env, callers), sys.stdout)
+        if unset:
+            print(f"::notice::not set here, unchanged in the Worker: {', '.join(unset)}", file=sys.stderr)
         return 0
     if len(argv) != 3 or argv[0] != "config":
         print("usage: gateway.py config <source checkout> <callers.json> | secrets [callers.json]", file=sys.stderr)
